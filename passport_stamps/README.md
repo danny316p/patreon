@@ -34,6 +34,12 @@ and select only the regions to extract, or `--manual` to draw regions from
 scratch. The selected crops are also isolated against a white background
 where ink is found.
 
+Extracted crops are not resized. JPGs are saved at quality 100 by default;
+use `--jpeg-quality 95` to reduce file size if desired. Rotations of exactly
+90, 180, or 270 degrees use a lossless pixel rearrangement; other angles need
+interpolation, which can slightly soften fine details. No method can restore
+detail already lost in the scanned source image.
+
 Review candidate regions interactively:
 
 ```sh
