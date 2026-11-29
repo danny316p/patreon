@@ -72,12 +72,61 @@ def colored_ink_mask(image):
     return cv2.inRange(hsv, (0, threshold, 35), (180, 255, 255))
 
 
+def find_circular_regions(image) -> list[tuple[int, int, int, int]]:
+    """Find stamp-sized circles with continuous visible borders."""
+    height, width = image.shape[:2]
+    minimum_dimension = min(height, width)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    enhanced = cv2.createCLAHE(
+        clipLimit=2.0, tileGridSize=(8, 8)
+    ).apply(gray)
+    blurred = cv2.GaussianBlur(enhanced, (9, 9), 2)
+    circles = cv2.HoughCircles(
+        blurred,
+        cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=minimum_dimension * 0.09,
+        param1=100,
+        param2=40,
+        minRadius=max(12, round(minimum_dimension * 0.055)),
+        maxRadius=round(minimum_dimension * 0.16),
+    )
+    if circles is None:
+        return []
+
+    edges = cv2.Canny(enhanced, 40, 120)
+    angles = np.linspace(0, 2 * math.pi, 72, endpoint=False)
+    regions = []
+    for center_x, center_y, radius in np.round(circles[0]).astype(int):
+        supported_angles = 0
+        for angle in angles:
+            has_edge = False
+            for radial_offset in (-2, -1, 0, 1, 2):
+                x = round(center_x + (radius + radial_offset) * math.cos(angle))
+                y = round(center_y + (radius + radial_offset) * math.sin(angle))
+                if 0 <= x < width and 0 <= y < height and edges[y, x]:
+                    has_edge = True
+                    break
+            supported_angles += has_edge
+        if supported_angles / len(angles) < 0.78:
+            continue
+
+        diameter = 2 * (radius + 4)
+        x = max(0, center_x - diameter // 2)
+        y = max(0, center_y - diameter // 2)
+        right = min(width, x + diameter)
+        bottom = min(height, y + diameter)
+        regions.append((int(x), int(y), int(right - x), int(bottom - y)))
+    return regions
+
+
 def find_stamp_regions(image) -> list[tuple[int, int, int, int]]:
     """Find likely stamp and signature regions as (x, y, width, height)."""
     height, width = image.shape[:2]
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     page_area = width * height
     minimum_dimension = min(height, width)
+    circular_regions = find_circular_regions(image)
     candidates = []
     border_margin = max(4, round(minimum_dimension * 0.01))
     minimum_area = page_area * 0.00012
@@ -196,7 +245,7 @@ def find_stamp_regions(image) -> list[tuple[int, int, int, int]]:
 
     # Keep one enclosing region per mark when different thresholds find it at
     # slightly different sizes, without joining neighboring stamps/signatures.
-    regions = []
+    regions = list(circular_regions)
     for candidate in sorted(
         candidates, key=lambda box: box[2] * box[3], reverse=True
     ):

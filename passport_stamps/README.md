@@ -38,6 +38,8 @@ The default output directory is `passport_stamps` beside the input image or
 inside the input directory. Automatic detection combines colored-ink regions
 with multilevel grayscale and local-contrast detection, so it can find
 black/gray stamps, faint impressions, and signatures as well as colored ones.
+It also checks for continuous stamp-sized circular borders and uses those
+outlines to improve crop boundaries for round stamps.
 The saved JPG has a white background outside the detected ink silhouette. Crop
 margins default to 4%; change this with `--padding 0.06`. Passport security
 printing can resemble ink, so automatic detection may include unrelated

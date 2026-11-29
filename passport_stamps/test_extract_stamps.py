@@ -9,6 +9,7 @@ import numpy as np
 from extract_stamps import (
     expand_region,
     extract_page,
+    find_circular_regions,
     find_stamp_regions,
     rotate_crop,
     rotate_page,
@@ -57,6 +58,38 @@ class CropTests(unittest.TestCase):
         rotated = rotate_page(image, 90)
         self.assertEqual(rotated.shape[:2], (40, 20))
         self.assertEqual(rotated[39, 19, 0], 255)
+
+    def test_detects_coherent_circular_stamp_border(self):
+        image = np.full((600, 700, 3), 245, dtype=np.uint8)
+        stamp_ink = (110, 110, 110)
+        cv2.circle(image, (220, 200), 70, stamp_ink, 5)
+        cv2.putText(
+            image,
+            "ENTRY",
+            (180, 205),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            stamp_ink,
+            2,
+        )
+
+        circles = find_circular_regions(image)
+        regions = find_stamp_regions(image)
+
+        self.assertTrue(
+            any(
+                x <= 220 <= x + width and y <= 200 <= y + height
+                for x, y, width, height in circles
+            ),
+            f"No circular border detected: {circles}",
+        )
+        self.assertTrue(
+            any(
+                x <= 220 <= x + width and y <= 200 <= y + height
+                for x, y, width, height in regions
+            ),
+            f"No stamp region covers the circular border: {regions}",
+        )
 
     def test_irregular_stamp_mask_follows_ink_silhouette(self):
         image = np.full((600, 700, 3), 255, dtype=np.uint8)
