@@ -23,12 +23,22 @@ python3 passport_stamps/extract_stamps.py "C:\scans\passport-pages" --output "C:
 ```
 
 The default output directory is `passport_stamps` beside the input image or
-inside the input directory. Automatic detection uses adaptive color thresholds
-and groups nearby ink marks; the saved JPG has a white background outside the
-detected stamp silhouette. Crop margins default to 4%; change this with
-`--padding 0.06`. Colored-ink detection can still miss black-only stamps or
-include unrelated colored page details. Use `--manual` to select regions
-yourself when automatic detection misses a stamp or its boundaries.
+inside the input directory. Automatic detection combines colored-ink regions
+with multilevel grayscale and local-contrast detection, so it can find
+black/gray stamps, faint impressions, and signatures as well as colored ones.
+The saved JPG has a white background outside the detected ink silhouette. Crop
+margins default to 4%; change this with `--padding 0.06`. Passport security
+printing can resemble ink, so automatic detection may include unrelated
+details or miss faint marks. Use `--review` to preview automatic candidates
+and select only the regions to extract, or `--manual` to draw regions from
+scratch. The selected crops are also isolated against a white background
+where ink is found.
+
+Review candidate regions interactively:
+
+```sh
+python3 passport_stamps/extract_stamps.py "C:\scans\passport-page.jpg" --review
+```
 
 Rotate every stamp clockwise by the same angle:
 
@@ -53,4 +63,4 @@ python3 passport_stamps/extract_stamps.py "C:\scans\passport-page.jpg" --manual 
 ```
 
 If OCR finds no readable text, the saved filename contains the page name and
-stamp number only. Existing files are never overwritten.
+mark number only. Existing files are never overwritten.
