@@ -188,7 +188,11 @@ class ExtractionTests(unittest.TestCase):
             self.assertEqual(count, 1)
             output_path = output_dir / "page-mark-01-PARIS-2025.jpg"
             self.assertTrue(output_path.is_file())
-            self.assertIsNotNone(cv2.imread(str(output_path)))
+            saved = cv2.imread(str(output_path))
+            self.assertIsNotNone(saved)
+            region = find_stamp_regions(cv2.imread(str(page_path)))[0]
+            left, top, right, bottom = expand_region(region, 1000, 800, 0.04)
+            self.assertEqual(saved.shape[:2], (bottom - top, right - left))
 
             reviewed_output = Path(directory) / "reviewed"
             with (

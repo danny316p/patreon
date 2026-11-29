@@ -278,6 +278,16 @@ def rotate_crop(crop, clockwise_degrees: float, mask=None):
     angle = clockwise_degrees % 360
     if angle == 0:
         return crop, mask
+    if angle in (90, 180, 270):
+        rotation_codes = {
+            90: cv2.ROTATE_90_CLOCKWISE,
+            180: cv2.ROTATE_180,
+            270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+        }
+        code = rotation_codes[angle]
+        rotated_crop = cv2.rotate(crop, code)
+        rotated_mask = cv2.rotate(mask, code) if mask is not None else None
+        return rotated_crop, rotated_mask
 
     height, width = crop.shape[:2]
     radians = math.radians(angle)
@@ -392,6 +402,7 @@ def extract_page(
     language: str,
     rotation: float,
     rotate_each: bool,
+    jpeg_quality: int = 100,
 ) -> int:
     image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
     if image is None:
@@ -426,7 +437,11 @@ def extract_page(
         if stamp_rotation % 360:
             name_parts.append(f"rotated-{stamp_rotation:g}deg")
         output_path = unique_output_path(output_dir, "-".join(name_parts))
-        if not cv2.imwrite(str(output_path), crop):
+        if not cv2.imwrite(
+            str(output_path),
+            crop,
+            [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality],
+        ):
             raise RuntimeError(f"Could not save stamp image: {output_path}")
         print(f"Saved {output_path.name}")
         saved += 1
@@ -450,6 +465,12 @@ def main() -> int:
         type=float,
         default=0.04,
         help="Extra crop margin as a fraction of stamp size (default: 0.04).",
+    )
+    parser.add_argument(
+        "--jpeg-quality",
+        type=int,
+        default=100,
+        help="JPEG output quality from 1 to 100 (default: 100).",
     )
     selection_options = parser.add_mutually_exclusive_group()
     selection_options.add_argument(
@@ -486,6 +507,8 @@ def main() -> int:
 
     if not 0 <= args.padding <= 0.5:
         parser.error("--padding must be between 0 and 0.5")
+    if not 1 <= args.jpeg_quality <= 100:
+        parser.error("--jpeg-quality must be between 1 and 100")
     if args.tesseract_cmd:
         pytesseract.pytesseract.tesseract_cmd = args.tesseract_cmd
     if not args.input.exists():
@@ -517,6 +540,7 @@ def main() -> int:
                 args.lang,
                 args.rotation,
                 args.rotate_each,
+                args.jpeg_quality,
             )
             for image in images
         )
