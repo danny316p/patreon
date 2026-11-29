@@ -48,66 +48,157 @@ def colored_ink_mask(image):
 
 
 def find_stamp_regions(image) -> list[tuple[int, int, int, int]]:
-    """Find likely colored stamp regions as (x, y, width, height) rectangles."""
+    """Find likely stamp and signature regions as (x, y, width, height)."""
     height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    page_area = width * height
     minimum_dimension = min(height, width)
-    saturation_mask = colored_ink_mask(image)
+    candidates = []
+    border_margin = max(4, round(minimum_dimension * 0.01))
+    minimum_area = page_area * 0.00012
+    minimum_box_area = page_area * 0.0005
+    maximum_area = page_area * 0.08
 
-    kernel_size = max(3, round(minimum_dimension * 0.012))
+    color_ink = colored_ink_mask(image)
+    color_kernel_size = max(3, round(minimum_dimension * 0.01))
+    if color_kernel_size % 2 == 0:
+        color_kernel_size += 1
+    color_kernel = cv2.getStructuringElement(
+        cv2.MORPH_ELLIPSE, (color_kernel_size, color_kernel_size)
+    )
+    color_grouped = cv2.morphologyEx(
+        color_ink, cv2.MORPH_CLOSE, color_kernel
+    )
+    color_contours, _ = cv2.findContours(
+        color_grouped, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+    )
+    for contour in color_contours:
+        x, y, box_width, box_height = cv2.boundingRect(contour)
+        box_area = box_width * box_height
+        if (
+            box_width < 45
+            or box_height < 25
+            or not minimum_box_area <= box_area <= maximum_area
+            or not 0.12 <= box_width / box_height <= 8.5
+            or x < border_margin
+            or y < border_margin
+            or x + box_width > width - border_margin
+            or y + box_height > height - border_margin
+            or box_width > width * 0.4
+            or box_height > height * 0.4
+        ):
+            continue
+        candidates.append((x, y, box_width, box_height))
+
+    for threshold in (65, 80, 95, 110, 125):
+        dark_ink = cv2.threshold(
+            gray, threshold, 255, cv2.THRESH_BINARY_INV
+        )[1]
+        for kernel_fraction in (0.004, 0.008):
+            kernel_size = max(3, round(minimum_dimension * kernel_fraction))
+            if kernel_size % 2 == 0:
+                kernel_size += 1
+            kernel = cv2.getStructuringElement(
+                cv2.MORPH_ELLIPSE, (kernel_size, kernel_size)
+            )
+            grouped = cv2.morphologyEx(dark_ink, cv2.MORPH_CLOSE, kernel)
+            count, _, stats, _ = cv2.connectedComponentsWithStats(grouped)
+            for x, y, box_width, box_height, ink_area in stats[1:count]:
+                box_area = box_width * box_height
+                aspect_ratio = box_width / box_height
+                if (
+                    box_width < 45
+                    or box_height < 25
+                    or ink_area < minimum_area
+                    or not minimum_box_area <= box_area <= maximum_area
+                    or x < border_margin
+                    or y < border_margin
+                    or x + box_width > width - border_margin
+                    or y + box_height > height - border_margin
+                    or box_width > width * 0.45
+                    or box_height > height * 0.4
+                    or not 0.12 <= aspect_ratio <= 8.5
+                ):
+                    continue
+                candidates.append(
+                    (int(x), int(y), int(box_width), int(box_height))
+                )
+
+    adaptive_size = max(15, round(minimum_dimension * 0.06))
+    if adaptive_size % 2 == 0:
+        adaptive_size += 1
+    local_ink = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        adaptive_size,
+        10,
+    )
+    local_ink = cv2.morphologyEx(
+        local_ink,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+    )
+    kernel_size = max(3, round(minimum_dimension * 0.008))
     if kernel_size % 2 == 0:
         kernel_size += 1
     kernel = cv2.getStructuringElement(
         cv2.MORPH_ELLIPSE, (kernel_size, kernel_size)
     )
-    closed = cv2.morphologyEx(saturation_mask, cv2.MORPH_CLOSE, kernel)
-    contours, _ = cv2.findContours(
-        closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-    )
-
-    regions = []
-    page_area = width * height
-    for contour in contours:
-        x, y, box_width, box_height = cv2.boundingRect(contour)
-        area = box_width * box_height
+    grouped = cv2.morphologyEx(local_ink, cv2.MORPH_CLOSE, kernel)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(grouped)
+    for x, y, box_width, box_height, ink_area in stats[1:count]:
+        box_area = box_width * box_height
         aspect_ratio = box_width / box_height
-        ink_area = cv2.countNonZero(
-            saturation_mask[y : y + box_height, x : x + box_width]
-        )
         if (
-            area < page_area * 0.00002
-            or area > page_area * 0.35
-            or ink_area < max(20, page_area * 0.00002)
+            box_width < 45
+            or box_height < 25
+            or ink_area < minimum_area
+            or not minimum_box_area <= box_area <= maximum_area
+            or x < border_margin
+            or y < border_margin
+            or x + box_width > width - border_margin
+            or y + box_height > height - border_margin
+            or box_width > width * 0.4
+            or box_height > height * 0.4
             or not 0.12 <= aspect_ratio <= 8.5
         ):
             continue
-        regions.append((x, y, box_width, box_height))
+        candidates.append(
+            (int(x), int(y), int(box_width), int(box_height))
+        )
 
-    merged = []
-    for region in regions:
-        x, y, box_width, box_height = region
-        right, bottom = x + box_width, y + box_height
-        index = 0
-        while index < len(merged):
-            other_x, other_y, other_width, other_height = merged[index]
-            other_right = other_x + other_width
-            other_bottom = other_y + other_height
-            overlaps = (
-                x <= other_right
-                and right >= other_x
-                and y <= other_bottom
-                and bottom >= other_y
+    # Keep one enclosing region per mark when different thresholds find it at
+    # slightly different sizes, without joining neighboring stamps/signatures.
+    regions = []
+    for candidate in sorted(
+        candidates, key=lambda box: box[2] * box[3], reverse=True
+    ):
+        x, y, box_width, box_height = candidate
+        duplicate = False
+        for old_x, old_y, old_width, old_height in regions:
+            intersection_width = max(
+                0, min(x + box_width, old_x + old_width) - max(x, old_x)
             )
-            if overlaps:
-                x = min(x, other_x)
-                y = min(y, other_y)
-                right = max(right, other_right)
-                bottom = max(bottom, other_bottom)
-                merged.pop(index)
-                index = 0
-            else:
-                index += 1
-        merged.append((x, y, right - x, bottom - y))
-    return sorted(merged, key=lambda box: (box[1], box[0]))
+            intersection_height = max(
+                0, min(y + box_height, old_y + old_height) - max(y, old_y)
+            )
+            intersection = intersection_width * intersection_height
+            union = (
+                box_width * box_height
+                + old_width * old_height
+                - intersection
+            )
+            smaller_overlap = intersection / min(
+                box_width * box_height, old_width * old_height
+            )
+            if smaller_overlap >= 0.7 or (union and intersection / union >= 0.65):
+                duplicate = True
+                break
+        if not duplicate:
+            regions.append(candidate)
+    return sorted(regions, key=lambda box: (box[1], box[0]))
 
 
 def expand_region(
@@ -127,15 +218,37 @@ def expand_region(
 
 
 def stamp_shape_mask(image, region, padding: float):
-    """Build a filled, irregular silhouette around colored stamp ink."""
+    """Build a filled silhouette around dark or colored stamp/signature ink."""
     height, width = image.shape[:2]
     left, top, right, bottom = expand_region(region, width, height, padding)
-    ink = colored_ink_mask(image)
-    local_ink = ink[top:bottom, left:right]
+    crop = image[top:bottom, left:right]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    otsu_threshold, _ = cv2.threshold(
+        gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    threshold = max(70, min(155, round(otsu_threshold * 0.75)))
+    dark_ink = cv2.threshold(
+        gray, threshold, 255, cv2.THRESH_BINARY_INV
+    )[1]
+    adaptive_size = max(15, round(min(gray.shape[:2]) * 0.2))
+    if adaptive_size % 2 == 0:
+        adaptive_size += 1
+    local_ink = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        adaptive_size,
+        10,
+    )
+    colored_ink = colored_ink_mask(crop)
+    local_ink = cv2.bitwise_or(
+        cv2.bitwise_or(dark_ink, local_ink), colored_ink
+    )
     if cv2.countNonZero(local_ink) == 0:
         return None
 
-    close_size = max(3, round(min(local_ink.shape[:2]) * 0.06))
+    close_size = max(3, round(min(local_ink.shape[:2]) * 0.04))
     if close_size % 2 == 0:
         close_size += 1
     kernel = cv2.getStructuringElement(
@@ -155,7 +268,7 @@ def stamp_shape_mask(image, region, padding: float):
     hull_mask = cv2.drawContours(
         np.zeros_like(local_ink), [hull], -1, 255, thickness=cv2.FILLED
     )
-    if cv2.countNonZero(mask) < cv2.countNonZero(hull_mask) * 0.5:
+    if cv2.countNonZero(mask) < cv2.countNonZero(hull_mask) * 0.45:
         return hull_mask
     return mask
 
@@ -211,10 +324,34 @@ def read_stamp_rotation(index: int, total: int) -> float:
             print("Enter a number of degrees, such as 90 or -15.")
 
 
-def select_regions(image) -> list:
-    print(
-        "Select stamp rectangles in the image; press Enter when finished."
-    )
+def select_regions(image, automatic=None) -> list:
+    if automatic:
+        preview = image.copy()
+        for index, (x, y, width, height) in enumerate(automatic, start=1):
+            cv2.rectangle(
+                preview, (x, y), (x + width, y + height), (0, 0, 255), 2
+            )
+            cv2.putText(
+                preview,
+                str(index),
+                (x, max(20, y - 5)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (0, 0, 255),
+                2,
+            )
+        cv2.imshow("Automatic stamp/signature candidates - press any key", preview)
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
+        print(
+            "Draw a rectangle around each desired stamp or signature; "
+            "press Enter when finished."
+        )
+    else:
+        print(
+            "Select stamp/signature regions in the image; "
+            "press Enter when finished."
+        )
     selected = cv2.selectROIs(
         "Select stamp regions - press Enter when finished",
         image,
@@ -251,6 +388,7 @@ def extract_page(
     output_dir: Path,
     padding: float,
     manual: bool,
+    review: bool,
     language: str,
     rotation: float,
     rotate_each: bool,
@@ -263,6 +401,8 @@ def extract_page(
         regions = select_regions(image)
     else:
         regions = find_stamp_regions(image)
+        if review:
+            regions = select_regions(image, regions)
     if not regions:
         print(f"No stamp regions selected or detected in {image_path.name}.")
         return 0
@@ -272,7 +412,7 @@ def extract_page(
     for index, region in enumerate(regions, start=1):
         left, top, right, bottom = expand_region(region, width, height, padding)
         crop = image[top:bottom, left:right]
-        mask = None if manual else stamp_shape_mask(image, region, padding)
+        mask = stamp_shape_mask(image, region, padding)
         stamp_rotation = (
             read_stamp_rotation(index, len(regions)) if rotate_each else rotation
         )
@@ -280,7 +420,7 @@ def extract_page(
         if mask is not None:
             crop[mask == 0] = (255, 255, 255)
         text = safe_filename_text(ocr_text(crop, language))
-        name_parts = [image_path.stem, f"stamp-{index:02d}"]
+        name_parts = [image_path.stem, f"mark-{index:02d}"]
         if text:
             name_parts.append(text)
         if stamp_rotation % 360:
@@ -311,10 +451,16 @@ def main() -> int:
         default=0.04,
         help="Extra crop margin as a fraction of stamp size (default: 0.04).",
     )
-    parser.add_argument(
+    selection_options = parser.add_mutually_exclusive_group()
+    selection_options.add_argument(
         "--manual",
         action="store_true",
         help="Select stamp regions manually instead of using automatic detection.",
+    )
+    selection_options.add_argument(
+        "--review",
+        action="store_true",
+        help="Preview automatic candidates, then select the regions to extract.",
     )
     parser.add_argument(
         "--rotation",
@@ -367,6 +513,7 @@ def main() -> int:
                 output_dir,
                 args.padding,
                 args.manual,
+                args.review,
                 args.lang,
                 args.rotation,
                 args.rotate_each,
@@ -376,7 +523,10 @@ def main() -> int:
     except (OSError, RuntimeError, pytesseract.TesseractNotFoundError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-    print(f"Extracted {count} stamp(s) from {len(images)} page(s) into {output_dir}.")
+    print(
+        f"Extracted {count} stamp/signature mark(s) from {len(images)} page(s) "
+        f"into {output_dir}."
+    )
     return 0
 
 
