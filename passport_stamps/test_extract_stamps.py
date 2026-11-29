@@ -11,6 +11,7 @@ from extract_stamps import (
     extract_page,
     find_stamp_regions,
     rotate_crop,
+    rotate_page,
     safe_filename_text,
     stamp_shape_mask,
 )
@@ -47,6 +48,13 @@ class CropTests(unittest.TestCase):
         image = np.zeros((20, 40, 3), dtype=np.uint8)
         image[0, 39] = (255, 0, 0)
         rotated, _ = rotate_crop(image, 90)
+        self.assertEqual(rotated.shape[:2], (40, 20))
+        self.assertEqual(rotated[39, 19, 0], 255)
+
+    def test_page_rotation_uses_pixel_preserving_right_angle_turn(self):
+        image = np.zeros((20, 40, 3), dtype=np.uint8)
+        image[0, 39] = (255, 0, 0)
+        rotated = rotate_page(image, 90)
         self.assertEqual(rotated.shape[:2], (40, 20))
         self.assertEqual(rotated[39, 19, 0], 255)
 
@@ -182,7 +190,15 @@ class ExtractionTests(unittest.TestCase):
             self.assertTrue(cv2.imwrite(str(page_path), image))
             with patch("extract_stamps.ocr_text", return_value="PARIS 2025"):
                 count = extract_page(
-                    page_path, output_dir, 0.04, False, False, "eng", 0, False
+                    page_path,
+                    output_dir,
+                    0.04,
+                    False,
+                    False,
+                    "eng",
+                    0,
+                    False,
+                    detect_orientation=False,
                 )
 
             self.assertEqual(count, 1)
@@ -211,6 +227,7 @@ class ExtractionTests(unittest.TestCase):
                     "eng",
                     0,
                     False,
+                    detect_orientation=False,
                 )
 
             self.assertEqual(reviewed_count, 1)
@@ -218,6 +235,36 @@ class ExtractionTests(unittest.TestCase):
             self.assertTrue(
                 (reviewed_output / "page-mark-01-PARIS-2025.jpg").is_file()
             )
+
+    def test_detected_page_orientation_is_applied_before_region_detection(self):
+        image = np.full((800, 1000, 3), 255, dtype=np.uint8)
+        cv2.rectangle(image, (200, 160), (400, 440), (180, 0, 0), 12)
+
+        with tempfile.TemporaryDirectory() as directory:
+            page_path = Path(directory) / "rotated-page.jpg"
+            self.assertTrue(cv2.imwrite(str(page_path), image))
+            with (
+                patch("extract_stamps.detect_page_rotation", return_value=(90, 8)),
+                patch(
+                    "extract_stamps.find_stamp_regions",
+                    wraps=find_stamp_regions,
+                ) as detect_regions,
+                patch("extract_stamps.ocr_text", return_value="PARIS"),
+            ):
+                count = extract_page(
+                    page_path,
+                    Path(directory) / "stamps",
+                    0,
+                    False,
+                    False,
+                    "eng",
+                    0,
+                    False,
+                )
+
+        self.assertEqual(count, 1)
+        detected_image = detect_regions.call_args.args[0]
+        self.assertEqual(detected_image.shape[:2], (1000, 800))
 
 
 if __name__ == "__main__":

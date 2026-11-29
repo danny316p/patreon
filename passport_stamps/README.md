@@ -22,6 +22,18 @@ python3 passport_stamps/extract_stamps.py "C:\scans\passport-page.jpg"
 python3 passport_stamps/extract_stamps.py "C:\scans\passport-pages" --output "C:\scans\stamps"
 ```
 
+Before detecting marks, the script asks Tesseract to determine each page's
+orientation and rotates the page in 90-degree increments when confidence is at
+least 1. The Tesseract `osd` language data must be installed for automatic
+orientation detection. If Tesseract cannot determine the orientation, the
+script warns and continues without rotating the page. Override detection with
+an explicit clockwise page rotation, or disable it:
+
+```sh
+python3 passport_stamps/extract_stamps.py "C:\scans\passport-page.jpg" --page-rotation 180
+python3 passport_stamps/extract_stamps.py "C:\scans\passport-page.jpg" --no-page-orientation
+```
+
 The default output directory is `passport_stamps` beside the input image or
 inside the input directory. Automatic detection combines colored-ink regions
 with multilevel grayscale and local-contrast detection, so it can find
@@ -52,7 +64,8 @@ Rotate every stamp clockwise by the same angle:
 python3 passport_stamps/extract_stamps.py "C:\scans\passport-page.jpg" --rotation 90
 ```
 
-For pages where stamps need different orientations, use `--rotate-each` to
+Page orientation is corrected before detection. For pages where individual
+stamps need different orientations, use `--rotate-each` to
 enter a clockwise angle for each detected or manually selected stamp:
 
 ```sh
