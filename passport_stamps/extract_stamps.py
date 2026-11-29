@@ -37,6 +37,31 @@ def safe_filename_text(text: str, limit: int = 64) -> str:
     return text[:limit].rstrip(" .-_")
 
 
+def detect_page_rotation(image) -> tuple[int, float]:
+    """Return Tesseract's clockwise page correction and orientation confidence."""
+    result = pytesseract.image_to_osd(
+        image, output_type=pytesseract.Output.DICT
+    )
+    rotation = int(result["rotate"]) % 360
+    if rotation not in (0, 90, 180, 270):
+        raise RuntimeError(f"Tesseract returned unsupported page rotation: {rotation}")
+    return rotation, float(result["orientation_conf"])
+
+
+def rotate_page(image, clockwise_degrees: int):
+    """Apply a right-angle page rotation without resampling."""
+    rotations = {
+        0: None,
+        90: cv2.ROTATE_90_CLOCKWISE,
+        180: cv2.ROTATE_180,
+        270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+    }
+    if clockwise_degrees not in rotations:
+        raise ValueError("Page rotation must be 0, 90, 180, or 270 degrees.")
+    code = rotations[clockwise_degrees]
+    return image if code is None else cv2.rotate(image, code)
+
+
 def colored_ink_mask(image):
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     saturation = hsv[:, :, 1]
@@ -403,10 +428,38 @@ def extract_page(
     rotation: float,
     rotate_each: bool,
     jpeg_quality: int = 100,
+    page_rotation: int | None = None,
+    detect_orientation: bool = True,
 ) -> int:
     image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
     if image is None:
         raise RuntimeError(f"Could not read image: {image_path}")
+    if page_rotation is None and detect_orientation:
+        try:
+            page_rotation, orientation_confidence = detect_page_rotation(image)
+        except pytesseract.TesseractError as exc:
+            print(
+                f"Warning: page orientation could not be determined for "
+                f"{image_path.name}; continuing without page rotation: {exc}",
+                file=sys.stderr,
+            )
+            page_rotation = 0
+        else:
+            if orientation_confidence < 1:
+                print(
+                    f"Warning: page orientation confidence is low for "
+                    f"{image_path.name} ({orientation_confidence:.1f}); "
+                    "continuing without page rotation.",
+                    file=sys.stderr,
+                )
+                page_rotation = 0
+            elif page_rotation:
+                print(
+                    f"Detected page orientation: rotate {page_rotation} "
+                    f"degrees clockwise ({image_path.name})."
+                )
+    if page_rotation is not None:
+        image = rotate_page(image, page_rotation)
     height, width = image.shape[:2]
     if manual:
         regions = select_regions(image)
@@ -471,6 +524,18 @@ def main() -> int:
         type=int,
         default=100,
         help="JPEG output quality from 1 to 100 (default: 100).",
+    )
+    orientation_options = parser.add_mutually_exclusive_group()
+    orientation_options.add_argument(
+        "--page-rotation",
+        type=int,
+        choices=(0, 90, 180, 270),
+        help="Set page rotation clockwise, overriding automatic orientation detection.",
+    )
+    orientation_options.add_argument(
+        "--no-page-orientation",
+        action="store_true",
+        help="Skip automatic page orientation detection.",
     )
     selection_options = parser.add_mutually_exclusive_group()
     selection_options.add_argument(
@@ -541,6 +606,8 @@ def main() -> int:
                 args.rotation,
                 args.rotate_each,
                 args.jpeg_quality,
+                args.page_rotation,
+                not args.no_page_orientation,
             )
             for image in images
         )
