@@ -10,6 +10,7 @@ from extract_stamps import (
     expand_region,
     extract_page,
     find_circular_regions,
+    find_continuous_mark_regions,
     find_stamp_regions,
     rotate_crop,
     rotate_page,
@@ -90,6 +91,38 @@ class CropTests(unittest.TestCase):
             ),
             f"No stamp region covers the circular border: {regions}",
         )
+
+    def test_groups_aligned_signature_strokes_into_one_region(self):
+        image = np.full((800, 1100, 3), 245, dtype=np.uint8)
+        ink = (65, 65, 65)
+        strokes = [
+            [[180, 370], [220, 290], [245, 405], [285, 305], [315, 365]],
+            [[325, 360], [365, 290], [390, 400], [430, 305], [465, 360]],
+            [[475, 355], [515, 285], [540, 395], [580, 300], [600, 355]],
+        ]
+        for stroke in strokes:
+            cv2.polylines(
+                image, [np.array(stroke, dtype=np.int32)], False, ink, 5
+            )
+
+        regions = find_continuous_mark_regions(image)
+
+        matching = [
+            (x, y, width, height)
+            for x, y, width, height in regions
+            if x <= 180 and x + width >= 590 and y <= 285 and y + height >= 400
+        ]
+        self.assertEqual(
+            len(matching),
+            1,
+            f"Expected one region joining signature strokes: {regions}",
+        )
+
+    def test_circular_stamp_is_not_mistaken_for_a_continuous_signature(self):
+        image = np.full((800, 1100, 3), 245, dtype=np.uint8)
+        cv2.circle(image, (400, 350), 70, (65, 65, 65), 5)
+
+        self.assertEqual(find_continuous_mark_regions(image), [])
 
     def test_irregular_stamp_mask_follows_ink_silhouette(self):
         image = np.full((600, 700, 3), 255, dtype=np.uint8)

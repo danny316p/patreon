@@ -120,6 +120,92 @@ def find_circular_regions(image) -> list[tuple[int, int, int, int]]:
     return regions
 
 
+def find_continuous_mark_regions(image) -> list[tuple[int, int, int, int]]:
+    """Group aligned ink strokes into larger signature-like regions."""
+    height, width = image.shape[:2]
+    minimum_dimension = min(height, width)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    block_size = max(15, round(minimum_dimension * 0.06))
+    if block_size % 2 == 0:
+        block_size += 1
+    ink = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        block_size,
+        10,
+    )
+    ink = cv2.morphologyEx(
+        ink,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+    )
+
+    line_size = max(9, round(minimum_dimension * 0.035))
+    if line_size % 2 == 0:
+        line_size += 1
+    center = (line_size // 2, line_size // 2)
+    radius = (line_size - 1) // 2
+    minimum_area = width * height * 0.00012
+    minimum_box_area = width * height * 0.0005
+    maximum_box_area = width * height * 0.08
+    border_margin = max(4, round(minimum_dimension * 0.01))
+    candidates = []
+
+    for angle in (0, 30, 60, 90, 120, 150):
+        kernel = np.zeros((line_size, line_size), dtype=np.uint8)
+        end = (
+            round(center[0] + radius * math.cos(math.radians(angle))),
+            round(center[1] + radius * math.sin(math.radians(angle))),
+        )
+        cv2.line(kernel, center, end, 1, 3)
+        joined = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, kernel)
+        count, _, stats, _ = cv2.connectedComponentsWithStats(joined)
+        for x, y, box_width, box_height, ink_area in stats[1:count]:
+            box_area = box_width * box_height
+            aspect_ratio = box_width / box_height
+            is_signature_shaped = aspect_ratio >= 1.25 or aspect_ratio <= 0.8
+            if (
+                not is_signature_shaped
+                or box_width < max(55, round(width * 0.06))
+                or box_height < max(25, round(height * 0.025))
+                or ink_area < minimum_area
+                or not minimum_box_area <= box_area <= maximum_box_area
+                or x < border_margin
+                or y < border_margin
+                or x + box_width > width - border_margin
+                or y + box_height > height - border_margin
+            ):
+                continue
+            candidates.append(
+                (int(x), int(y), int(box_width), int(box_height))
+            )
+
+    regions = []
+    for candidate in sorted(
+        candidates, key=lambda box: box[2] * box[3], reverse=True
+    ):
+        x, y, box_width, box_height = candidate
+        duplicate = False
+        for old_x, old_y, old_width, old_height in regions:
+            intersection_width = max(
+                0, min(x + box_width, old_x + old_width) - max(x, old_x)
+            )
+            intersection_height = max(
+                0, min(y + box_height, old_y + old_height) - max(y, old_y)
+            )
+            intersection = intersection_width * intersection_height
+            if intersection / min(
+                box_width * box_height, old_width * old_height
+            ) >= 0.7:
+                duplicate = True
+                break
+        if not duplicate:
+            regions.append(candidate)
+    return regions
+
+
 def find_stamp_regions(image) -> list[tuple[int, int, int, int]]:
     """Find likely stamp and signature regions as (x, y, width, height)."""
     height, width = image.shape[:2]
@@ -127,7 +213,7 @@ def find_stamp_regions(image) -> list[tuple[int, int, int, int]]:
     page_area = width * height
     minimum_dimension = min(height, width)
     circular_regions = find_circular_regions(image)
-    candidates = []
+    candidates = find_continuous_mark_regions(image)
     border_margin = max(4, round(minimum_dimension * 0.01))
     minimum_area = page_area * 0.00012
     minimum_box_area = page_area * 0.0005
