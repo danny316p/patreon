@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +17,7 @@ from extract_stamps import (
     rotate_crop,
     rotate_page,
     safe_filename_text,
+    select_regions,
     stamp_shape_mask,
 )
 
@@ -123,6 +126,39 @@ class CropTests(unittest.TestCase):
         cv2.circle(image, (400, 350), 70, (65, 65, 65), 5)
 
         self.assertEqual(find_continuous_mark_regions(image), [])
+
+    def test_selection_instructions_explain_mouse_and_keyboard_controls(self):
+        image = np.full((100, 100, 3), 255, dtype=np.uint8)
+        selected = np.array([[10, 15, 30, 40]], dtype=np.int32)
+        output = StringIO()
+        with (
+            patch("extract_stamps.cv2.selectROIs", return_value=selected) as select,
+            patch("extract_stamps.cv2.destroyAllWindows"),
+            redirect_stdout(output),
+        ):
+            regions = select_regions(image)
+
+        self.assertEqual(regions, [(10, 15, 30, 40)])
+        self.assertIn("left mouse button", output.getvalue())
+        self.assertIn("Enter or Space", output.getvalue())
+        self.assertIn("Esc", output.getvalue())
+        self.assertIs(select.call_args.kwargs["printNotice"], False)
+
+    def test_review_explains_preview_boxes_are_not_preselected(self):
+        image = np.full((100, 100, 3), 255, dtype=np.uint8)
+        automatic = [(20, 20, 30, 30)]
+        output = StringIO()
+        with (
+            patch("extract_stamps.cv2.imshow"),
+            patch("extract_stamps.cv2.waitKey", return_value=0),
+            patch("extract_stamps.cv2.selectROIs", return_value=np.empty((0, 4), dtype=np.int32)),
+            patch("extract_stamps.cv2.destroyAllWindows"),
+            redirect_stdout(output),
+        ):
+            select_regions(image, automatic)
+
+        self.assertIn("only a preview", output.getvalue())
+        self.assertIn("every region you want to keep", output.getvalue())
 
     def test_irregular_stamp_mask_follows_ink_silhouette(self):
         image = np.full((600, 700, 3), 255, dtype=np.uint8)

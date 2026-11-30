@@ -46,9 +46,21 @@ The saved JPG has a white background outside the detected ink silhouette. Crop
 margins default to 4%; change this with `--padding 0.06`. Passport security
 printing can resemble ink, so automatic detection may include unrelated
 details or miss faint marks. Use `--review` to preview automatic candidates
-and select only the regions to extract, or `--manual` to draw regions from
-scratch. The selected crops are also isolated against a white background
-where ink is found.
+and draw the regions to extract, or `--manual` to draw them from scratch.
+Selection is done in an OpenCV image window:
+
+1. In `--review` mode, press any key to close the numbered candidate preview.
+   The boxes shown there are only a preview; the next window starts with no
+   regions selected.
+2. Hold the left mouse button and drag from one corner of a stamp or signature
+   to the opposite corner, then release.
+3. Press **Enter** or **Space** to finish that box and start another. Repeat
+   for each region you want to extract.
+4. Press **Esc** when you have finished selecting regions. The selected crops
+   are isolated against a white background where ink is found.
+
+The selection window must be available in your desktop session (for example,
+WSLg when running from Ubuntu in WSL).
 
 Extracted crops are not resized. JPGs are saved at quality 100 by default;
 use `--jpeg-quality 95` to reduce file size if desired. Rotations of exactly

@@ -510,23 +510,26 @@ def select_regions(image, automatic=None) -> list:
                 (0, 0, 255),
                 2,
             )
-        cv2.imshow("Automatic stamp/signature candidates - press any key", preview)
+        cv2.imshow("Automatic candidates - press any key to continue", preview)
         cv2.waitKey(0)
         cv2.destroyAllWindows()
         print(
-            "Draw a rectangle around each desired stamp or signature; "
-            "press Enter when finished."
+            "The numbered boxes were only a preview. In the selection window, "
+            "draw a box around every region you want to keep."
         )
     else:
-        print(
-            "Select stamp/signature regions in the image; "
-            "press Enter when finished."
-        )
+        print("In the selection window, draw a box around each stamp or signature.")
+    print(
+        "For each region, hold the left mouse button and drag from one corner "
+        "to the opposite corner, then release. Press Enter or Space to finish "
+        "that box and start another. Press Esc when all regions are selected."
+    )
     selected = cv2.selectROIs(
-        "Select stamp regions - press Enter when finished",
+        "Draw regions: drag with left mouse; Enter/Space = next; Esc = done",
         image,
         showCrosshair=True,
         fromCenter=False,
+        printNotice=False,
     )
     cv2.destroyAllWindows()
     return [tuple(map(int, region)) for region in selected if region[2] and region[3]]
