@@ -59,6 +59,12 @@ const fixture = `
       <input type="hidden" class="Hour" value="17" />
       <input type="hidden" class="Minute" value="30" />
     </div>
+    <div class="Gamvent" id="Game_5" style="width: 178px;">
+      <p><span class="gmName">World Of Lights</span></p>
+      <p class="Rtyu">MOC Areas</p>
+      <input type="hidden" class="Hour" value="20" />
+      <input type="hidden" class="Minute" value="30" />
+    </div>
   </div>
   <p class="pWeekday">Friday</p>
   <div class="divWeekday" id="Day_6" data-date="11/6/2026"></div>
@@ -85,6 +91,7 @@ test("groups events and puts public and exhibitor hour markers in each day's tim
       "5:30 PM: Build & Share - Food Court",
       "\tAND Brick History - Bingo (presenter: Alex Builder)",
       "\tAND Mosaic Reset",
+      "8:30 PM: World Of Lights - MOC Areas [duration: 1h 30m]",
       "11:00 PM: Hall closes",
       "",
       "Friday, November 6, 2026",
