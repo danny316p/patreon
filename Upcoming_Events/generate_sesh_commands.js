@@ -58,10 +58,22 @@ function quote(value) {
   return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-function formatCommand(eventText, time, date) {
+function getEventDetails(eventText) {
   let title = eventText;
   let description = "";
   let location = "";
+  let durationMinutes;
+  const duration = title.match(/\s+\[duration: (\d+h(?: \d+m)?|\d+m)\]$/i);
+  if (duration) {
+    const hours = duration[1].match(/(\d+)h/i);
+    const minutes = duration[1].match(/(\d+)m/i);
+    durationMinutes = (hours ? Number(hours[1]) * 60 : 0) +
+      (minutes ? Number(minutes[1]) : 0);
+    if (durationMinutes <= 0) {
+      throw new Error(`Invalid event duration: ${duration[1]}`);
+    }
+    title = title.slice(0, duration.index);
+  }
   const presenter = title.match(/\s+\(presenter:\s*(.+)\)$/i);
   if (presenter) {
     description = `Presenter: ${presenter[1]}`;
@@ -83,18 +95,32 @@ function formatCommand(eventText, time, date) {
   }
 
   if (!title) throw new Error(`An event has no title: ${eventText}`);
-  const dateTime = `${formatDate(date)} ${time} EST`;
+  return { title, description, location, durationMinutes };
+}
+
+function formatCommand(event) {
+  const { title, description, location } = event;
+  const dateTime = `${formatDate(event.date)} ${event.time} EST`;
   const parameters = [
     `title:${quote(title)}`,
     `datetime:${quote(dateTime)}`,
   ];
   if (location) parameters.push(`location:${quote(location)}`);
   if (description) parameters.push(`description:${quote(description)}`);
+  if (event.durationMinutes) {
+    const hours = Math.floor(event.durationMinutes / 60);
+    const minutes = event.durationMinutes % 60;
+    const duration = [
+      hours ? `${hours}h` : "",
+      minutes ? `${minutes}m` : "",
+    ].filter(Boolean).join(" ");
+    parameters.push(`duration:${quote(duration)}`);
+  }
   return `/create ${parameters.join(" ")}`;
 }
 
-function generateSeshCommands(schedule) {
-  const commands = [];
+function parseScheduleEntries(schedule) {
+  const events = [];
   let date = null;
   let previousMinute = null;
   let rolloverDays = 0;
@@ -141,16 +167,25 @@ function generateSeshCommands(schedule) {
     }
 
     const eventDate = new Date(Date.UTC(date.year, date.month - 1, date.day + rolloverDays));
-    const commandDate = {
-      year: eventDate.getUTCFullYear(),
-      month: eventDate.getUTCMonth() + 1,
-      day: eventDate.getUTCDate(),
-    };
-    commands.push(formatCommand(title, lineTime(currentMinute), commandDate));
+    const eventDetails = getEventDetails(title);
+    events.push({
+      ...eventDetails,
+      date: {
+        year: eventDate.getUTCFullYear(),
+        month: eventDate.getUTCMonth() + 1,
+        day: eventDate.getUTCDate(),
+      },
+      minutes: currentMinute,
+      time: lineTime(currentMinute),
+    });
   }
 
-  if (commands.length === 0) throw new Error("No timed schedule entries were found.");
-  return commands.join("\n");
+  if (events.length === 0) throw new Error("No timed schedule entries were found.");
+  return events;
+}
+
+function generateSeshCommands(schedule) {
+  return parseScheduleEntries(schedule).map(formatCommand).join("\n");
 }
 
 function lineTime(minutes) {
@@ -231,4 +266,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { generateSeshCommands };
+module.exports = { generateSeshCommands, parseScheduleEntries };
