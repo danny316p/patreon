@@ -29,35 +29,3 @@ Run the command generator tests with:
 ```sh
 node --test Upcoming_Events/generate_sesh_commands.test.js
 ```
-
-## Discord importer bot
-
-The optional Discord bot adds a `/brickfair-import` command. Attach a `.txt` schedule created by the parser, review the preview, and confirm to create the events in Sesh. Existing events with the same title and start time are skipped. The command is restricted to members with Manage Server permission, and event creation uses Sesh's API rather than automating its slash-command UI.
-
-The bot requires Node.js 18 or newer, a Discord application/bot, and Sesh Pro API access. Create an API token in the Sesh dashboard for the target server. Configure these environment variables before starting the bot:
-
-| Variable | Value |
-| --- | --- |
-| `DISCORD_BOT_TOKEN` | Discord application bot token |
-| `DISCORD_CLIENT_ID` | Discord application/client ID |
-| `DISCORD_GUILD_ID` | Discord server ID to register the command in |
-| `SESH_API_TOKEN` | Sesh API token for that server |
-| `SESH_GUILD_ID` | The same server ID as `DISCORD_GUILD_ID` |
-| `SESH_CHANNEL_ID` | Discord channel ID where Sesh should post imported events |
-
-Invite the Discord bot to the server with the `bot` and `applications.commands` scopes. Then install and start it:
-
-```sh
-cd Upcoming_Events
-npm install
-npm start
-```
-
-The importer uses the `America/New_York` timezone and passes schedule-derived event durations to Sesh. Keep both bot and Sesh API tokens in environment variables; do not commit them.
-
-Run all parser, command-generator, and API client tests with:
-
-```sh
-cd Upcoming_Events
-npm test
-```
