@@ -195,10 +195,16 @@ function findEvents(dayHtml, weekday) {
       throw new Error(`Found an invalid start time for "${title}" on ${weekday}.`);
     }
 
+    const style = getAttribute(opening[0], "style") ?? "";
+    const width = style.match(/\bwidth\s*:\s*(\d+(?:\.\d+)?)\s*px\b/i);
+    const durationMinutes = width
+      ? Math.round((Number(width[1]) + 2) / 2)
+      : null;
     events.push({
       hour,
       minute,
       title,
+      durationMinutes,
       location: getClassText(block.html, "Rtyu"),
       presenter: getClassText(block.html, "Comic"),
     });
@@ -365,6 +371,15 @@ function formatTime(hour, minute) {
 function formatEvent(event) {
   let details = event.location ? ` - ${event.location}` : "";
   if (event.presenter) details += ` (presenter: ${event.presenter})`;
+  if (event.durationMinutes && event.durationMinutes !== 60) {
+    const hours = Math.floor(event.durationMinutes / 60);
+    const minutes = event.durationMinutes % 60;
+    const duration = [
+      hours ? `${hours}h` : "",
+      minutes ? `${minutes}m` : "",
+    ].filter(Boolean).join(" ");
+    details += ` [duration: ${duration}]`;
+  }
   return `${event.title}${details}`;
 }
 

@@ -51,6 +51,15 @@ test("keeps Sesh titles within 64 characters and preserves the full title", () =
   );
 });
 
+test("preserves event duration from the parsed schedule", () => {
+  assert.equal(
+    generateSeshCommands(
+      "Friday, November 6, 2026\n8:30 PM: World Of Lights - MOC Areas [duration: 1h 30m]",
+    ),
+    '/create title:"World Of Lights" datetime:"November 6, 2026 8:30 PM EST" location:"MOC Areas" duration:"1h 30m"',
+  );
+});
+
 test("rejects malformed schedule lines and invalid dates", () => {
   assert.throws(
     () => generateSeshCommands("Saturday, November 8, 2026\n1:00 PM: Event"),
