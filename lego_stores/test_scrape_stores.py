@@ -2,9 +2,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from scrape_stores import (
+    BrowserFetcher,
     collect_stores,
     extract_store,
     is_store_url,
@@ -12,6 +13,14 @@ from scrape_stores import (
     render_store,
     store_links,
 )
+
+
+def mock_browser(responses):
+    browser = MagicMock(spec=BrowserFetcher)
+    browser.__enter__.return_value = browser
+    browser.fetch.side_effect = responses
+    browser.directory_store_links.return_value = []
+    return browser
 
 
 class StoreDirectoryTests(unittest.TestCase):
@@ -159,15 +168,16 @@ class StoreDirectoryTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             cache_path = Path(temporary_directory) / "store_cache.json"
+            browser = mock_browser([directory_html, store_html])
             with patch(
-                "scrape_stores.fetch_page",
-                side_effect=[directory_html, store_html],
-            ) as fetch:
+                "scrape_stores.BrowserFetcher",
+                return_value=browser,
+            ):
                 first_export = collect_stores(
                     cache_path=cache_path,
                     delay=0,
                 )
-                self.assertEqual(fetch.call_count, 2)
+                self.assertEqual(browser.fetch.call_count, 2)
 
             cache = json.loads(cache_path.read_text(encoding="utf-8"))
             self.assertEqual(cache["directory"]["html"], directory_html)
@@ -178,16 +188,56 @@ class StoreDirectoryTests(unittest.TestCase):
                 store_html,
             )
 
-            with patch(
-                "scrape_stores.fetch_page",
-                side_effect=AssertionError("cache-only export made a request"),
-            ):
+            browser = mock_browser([])
+            with patch("scrape_stores.BrowserFetcher", return_value=browser):
                 cached_export = collect_stores(
                     cache_path=cache_path,
                     cache_only=True,
                 )
 
         self.assertEqual(cached_export, first_export)
+        browser.fetch.assert_not_called()
+
+    def test_javascript_directory_routes_are_saved_for_offline_exports(self):
+        directory_html = "<html><body>JavaScript-rendered directory</body></html>"
+        store_html = """
+        <html><body>
+          <h1>LEGO Store Fifth Avenue</h1>
+          <address>636 Fifth Avenue, New York, NY 10020</address>
+          <a href="tel:+1-929-493-3074">Call</a>
+        </body></html>
+        """
+        store_url = "https://www.lego.com/en-us/stores/store/5th-avenue"
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            cache_path = Path(temporary_directory) / "store_cache.json"
+            browser = mock_browser([directory_html, store_html])
+            browser.directory_store_links.return_value = [
+                (store_url, "LEGO Store New York - Fifth Avenue")
+            ]
+            with patch("scrape_stores.BrowserFetcher", return_value=browser):
+                stores = collect_stores(cache_path=cache_path, limit=1, delay=0)
+
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                cache["directory"]["store_urls"],
+                [{"url": store_url, "label": "LEGO Store New York - Fifth Avenue"}],
+            )
+            self.assertEqual(stores[0]["url"], store_url)
+
+            offline_browser = mock_browser([])
+            with patch(
+                "scrape_stores.BrowserFetcher",
+                return_value=offline_browser,
+            ):
+                offline_stores = collect_stores(
+                    cache_path=cache_path,
+                    cache_only=True,
+                )
+
+        self.assertEqual(offline_stores, stores)
+        offline_browser.fetch.assert_not_called()
+        offline_browser.directory_store_links.assert_not_called()
 
     def test_cache_only_fails_instead_of_fetching_missing_store_pages(self):
         directory_html = '<a href="/en-us/stores/store/example">Example store</a>'
@@ -207,12 +257,11 @@ class StoreDirectoryTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            with patch(
-                "scrape_stores.fetch_page",
-                side_effect=AssertionError("cache-only export made a request"),
-            ):
+            browser = mock_browser([])
+            with patch("scrape_stores.BrowserFetcher", return_value=browser):
                 with self.assertRaisesRegex(RuntimeError, "Store page is not cached"):
                     collect_stores(cache_path=cache_path, cache_only=True)
+            browser.fetch.assert_not_called()
 
     def test_refresh_updates_selected_pages_without_dropping_other_cache(self):
         directory_html = '<a href="/en-us/stores/store/example">Example store</a>'
@@ -240,17 +289,18 @@ class StoreDirectoryTests(unittest.TestCase):
                 encoding="utf-8",
             )
             updated_page = "<html><body><h1>Updated</h1></body></html>"
+            browser = mock_browser([directory_html, updated_page])
             with patch(
-                "scrape_stores.fetch_page",
-                side_effect=[directory_html, updated_page],
-            ) as fetch:
+                "scrape_stores.BrowserFetcher",
+                return_value=browser,
+            ):
                 stores = collect_stores(
                     cache_path=cache_path,
                     refresh=True,
                     delay=0,
                 )
 
-            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(browser.fetch.call_count, 2)
             self.assertEqual(stores[0]["name"], "Updated")
             cache = json.loads(cache_path.read_text(encoding="utf-8"))
             self.assertEqual(

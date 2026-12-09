@@ -19,9 +19,7 @@ import time
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
-from urllib.request import Request, urlopen
 
 
 DIRECTORY_URL = "https://www.lego.com/en-us/stores/directory"
@@ -122,20 +120,135 @@ def clean_text(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
-def fetch_page(url: str) -> str:
-    request = Request(
-        url,
-        headers={
-            "Accept": "text/html,application/xhtml+xml",
-            "User-Agent": USER_AGENT,
-        },
-    )
-    try:
-        with urlopen(request, timeout=REQUEST_TIMEOUT) as response:
-            charset = response.headers.get_content_charset() or "utf-8"
-            return response.read().decode(charset, errors="replace")
-    except (HTTPError, URLError, TimeoutError) as exc:
-        raise RuntimeError(f"Could not fetch {url}: {exc}") from exc
+class BrowserFetcher:
+    """Fetch rendered pages in one reusable headless Chromium browser."""
+
+    def __init__(self) -> None:
+        self._playwright = None
+        self._browser = None
+        self._page = None
+        self._playwright_error = None
+        self._playwright_timeout = None
+
+    def __enter__(self) -> BrowserFetcher:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._browser is not None:
+            self._browser.close()
+        if self._playwright is not None:
+            self._playwright.stop()
+
+    def _start(self) -> None:
+        try:
+            from playwright.sync_api import (
+                Error as PlaywrightError,
+                TimeoutError as PlaywrightTimeoutError,
+                sync_playwright,
+            )
+        except ImportError as exc:
+            raise RuntimeError(
+                "Playwright is required. Install dependencies with "
+                "`python3 -m pip install -r lego_stores/requirements.txt`, then "
+                "install Chromium with `python3 -m playwright install chromium`."
+            ) from exc
+
+        self._playwright_error = PlaywrightError
+        self._playwright_timeout = PlaywrightTimeoutError
+        self._playwright = sync_playwright().start()
+        try:
+            self._browser = self._playwright.chromium.launch(headless=True)
+        except PlaywrightError as exc:
+            self._playwright.stop()
+            self._playwright = None
+            raise RuntimeError(
+                "Could not start headless Chromium. Install it with "
+                "`python3 -m playwright install chromium`."
+            ) from exc
+        self._page = self._browser.new_page(user_agent=USER_AGENT)
+
+    def fetch(self, url: str) -> str:
+        if self._page is None:
+            self._start()
+        try:
+            self._page.goto(
+                url,
+                wait_until="domcontentloaded",
+                timeout=REQUEST_TIMEOUT * 1000,
+            )
+            if url == DIRECTORY_URL:
+                self._page.wait_for_function(
+                    """() => {
+                        const link = document.querySelector(
+                            'a[data-test^="store-link-"]'
+                        );
+                        return Boolean(
+                            window.next &&
+                            window.next.router &&
+                            link &&
+                            Object.keys(link).some((key) =>
+                                key.startsWith("__reactProps")
+                            )
+                        );
+                    }""",
+                    timeout=20_000,
+                )
+            else:
+                try:
+                    self._page.wait_for_load_state(
+                        "networkidle",
+                        timeout=10_000,
+                    )
+                except self._playwright_timeout:
+                    pass
+            return self._page.content()
+        except self._playwright_error as exc:
+            raise RuntimeError(f"Could not load {url} in Chromium: {exc}") from exc
+
+    def directory_store_links(self) -> list[tuple[str, str]]:
+        if self._page is None:
+            raise RuntimeError("Load the LEGO store directory before reading links.")
+        links = self._page.evaluate(
+            """() => {
+                const router = window.next && window.next.router;
+                if (!router || typeof router.push !== "function") return [];
+                const originalPush = router.push;
+                const routes = [];
+                router.push = (route) => {
+                    routes.push(route);
+                    return Promise.resolve(false);
+                };
+                try {
+                    return Array.from(
+                        document.querySelectorAll('a[data-test^="store-link-"]')
+                    ).flatMap((element) => {
+                        const propsKey = Object.keys(element).find((key) =>
+                            key.startsWith("__reactProps")
+                        );
+                        const onClick = propsKey && element[propsKey].onClick;
+                        if (typeof onClick !== "function") return [];
+                        const routeIndex = routes.length;
+                        onClick();
+                        const route = routes[routeIndex];
+                        const urlKey = route && route.query && route.query.urlKey;
+                        if (!urlKey) return [];
+                        const locale =
+                            (route.query && route.query.locale) || "en-us";
+                        return [{
+                            url: `https://www.lego.com/${locale}/stores/store/${urlKey}`,
+                            label: element.textContent.trim()
+                        }];
+                    });
+                } finally {
+                    router.push = originalPush;
+                }
+            }"""
+        )
+        return [
+            (str(item["url"]), clean_text(str(item["label"])))
+            for item in links
+            if isinstance(item, dict) and item.get("url") and item.get("label")
+        ]
 
 
 def is_store_url(url: str, base_url: str = DIRECTORY_URL) -> bool:
@@ -417,66 +530,97 @@ def collect_stores(
     if not isinstance(store_pages, dict):
         raise RuntimeError(f"Invalid store-page cache in {cache_path}")
 
-    if store_url:
-        if not is_store_url(store_url):
-            raise RuntimeError(f"Not a LEGO US store page URL: {store_url}")
-        urls = [(urljoin(DIRECTORY_URL, store_url), "")]
-        if refresh or urls[0][0] not in store_pages:
-            if cache_only:
-                raise RuntimeError(
-                    f"Store page is not cached: {urls[0][0]} (cache: {cache_path})"
-                )
-            store_pages[urls[0][0]] = {
-                "label": "",
-                "html": fetch_page(urls[0][0]),
-            }
-            save_cache(cache_path, cache)
-    else:
-        directory = cache.get("directory")
-        if directory_html is not None:
-            html = directory_html
-            cache["directory"] = {"url": DIRECTORY_URL, "html": html}
-            save_cache(cache_path, cache)
-        elif (
-            not refresh
-            and isinstance(directory, dict)
-            and isinstance(directory.get("html"), str)
-        ):
-            html = directory["html"]
-        elif cache_only:
-            raise RuntimeError(
-                f"Directory page is not cached (cache: {cache_path}); run once "
-                "without --cache-only to fetch it."
-            )
-        else:
-            html = fetch_page(DIRECTORY_URL)
-            cache["directory"] = {"url": DIRECTORY_URL, "html": html}
-            save_cache(cache_path, cache)
-        urls = store_links(html)
-        if not urls:
-            raise RuntimeError(
-                "No store links were found in the directory HTML. The directory may "
-                "render links dynamically; save its rendered HTML and use --input."
-            )
-    if limit is not None:
-        urls = urls[:limit]
-
     stores = []
     fetched_any = False
-    for url, label in urls:
-        page = None if refresh else store_pages.get(url)
-        if not isinstance(page, dict) or not isinstance(page.get("html"), str):
-            if cache_only:
+    with BrowserFetcher() as browser:
+        if store_url:
+            if not is_store_url(store_url):
+                raise RuntimeError(f"Not a LEGO US store page URL: {store_url}")
+            urls = [(urljoin(DIRECTORY_URL, store_url), "")]
+        else:
+            directory = cache.get("directory")
+            if directory_html is not None:
+                html = directory_html
+                urls = store_links(html)
+                cache["directory"] = {
+                    "url": DIRECTORY_URL,
+                    "html": html,
+                    "store_urls": [
+                        {"url": url, "label": label} for url, label in urls
+                    ],
+                }
+                save_cache(cache_path, cache)
+            elif not refresh and isinstance(directory, dict) and isinstance(
+                directory.get("html"), str
+            ):
+                html = directory["html"]
+                cached_urls = directory.get("store_urls")
+                if isinstance(cached_urls, list):
+                    urls = [
+                        (item["url"], item.get("label", ""))
+                        for item in cached_urls
+                        if isinstance(item, dict)
+                        and isinstance(item.get("url"), str)
+                        and is_store_url(item["url"])
+                    ]
+                else:
+                    urls = store_links(html)
+                if not urls and not cache_only:
+                    html = browser.fetch(DIRECTORY_URL)
+                    urls = browser.directory_store_links()
+                    if not urls:
+                        urls = store_links(html)
+                    cache["directory"] = {
+                        "url": DIRECTORY_URL,
+                        "html": html,
+                        "store_urls": [
+                            {"url": url, "label": label} for url, label in urls
+                        ],
+                    }
+                    save_cache(cache_path, cache)
+            elif cache_only:
                 raise RuntimeError(
-                    f"Store page is not cached: {url} (cache: {cache_path})"
+                    f"Directory page is not cached (cache: {cache_path}); run once "
+                    "without --cache-only to fetch it."
                 )
-            if fetched_any:
-                time.sleep(delay)
-            page = {"label": label, "html": fetch_page(url)}
-            store_pages[url] = page
-            save_cache(cache_path, cache)
-            fetched_any = True
-        stores.append(extract_store(page["html"], url, str(page.get("label") or label)))
+            else:
+                html = browser.fetch(DIRECTORY_URL)
+                urls = browser.directory_store_links()
+                if not urls:
+                    urls = store_links(html)
+                cache["directory"] = {
+                    "url": DIRECTORY_URL,
+                    "html": html,
+                    "store_urls": [
+                        {"url": url, "label": label} for url, label in urls
+                    ],
+                }
+                save_cache(cache_path, cache)
+            if not urls:
+                raise RuntimeError(
+                    "No store links were found in the directory. Check that the "
+                    "JavaScript-rendered directory loaded correctly, or provide "
+                    "directory HTML containing store-page links with --input."
+                )
+        if limit is not None:
+            urls = urls[:limit]
+
+        for url, label in urls:
+            page = None if refresh else store_pages.get(url)
+            if not isinstance(page, dict) or not isinstance(page.get("html"), str):
+                if cache_only:
+                    raise RuntimeError(
+                        f"Store page is not cached: {url} (cache: {cache_path})"
+                    )
+                if fetched_any:
+                    time.sleep(delay)
+                page = {"label": label, "html": browser.fetch(url)}
+                store_pages[url] = page
+                save_cache(cache_path, cache)
+                fetched_any = True
+            stores.append(
+                extract_store(page["html"], url, str(page.get("label") or label))
+            )
     return stores
 
 
