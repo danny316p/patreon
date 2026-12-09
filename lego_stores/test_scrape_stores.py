@@ -7,6 +7,7 @@ from unittest.mock import patch
 from scrape_stores import (
     collect_stores,
     extract_store,
+    is_store_url,
     opening_hours_text,
     render_store,
     store_links,
@@ -17,16 +18,25 @@ class StoreDirectoryTests(unittest.TestCase):
     def test_store_links_only_returns_store_pages_once(self):
         html = """
         <a href="/en-us/stores/directory">Directory</a>
-        <a href="/en-us/stores/new-york">New York</a>
-        <a href="https://www.lego.com/en-us/stores/new-york">New York duplicate</a>
+        <a href="/en-us/stores/store/5th-avenue">Fifth Avenue</a>
+        <a href="https://www.lego.com/en-us/stores/store/5th-avenue">Fifth Avenue duplicate</a>
         <a href="/en-us/stores/events">Events</a>
         <a href="https://example.com/en-us/stores/fake">Fake</a>
         """
 
         self.assertEqual(
             store_links(html),
-            [("https://www.lego.com/en-us/stores/new-york", "New York")],
+            [
+                (
+                    "https://www.lego.com/en-us/stores/store/5th-avenue",
+                    "Fifth Avenue",
+                )
+            ],
         )
+        self.assertTrue(
+            is_store_url("https://www.lego.com/en-us/stores/store/5th-avenue")
+        )
+        self.assertFalse(is_store_url("https://www.lego.com/en-us/stores/new-york"))
 
     def test_extract_store_reads_json_ld_details_and_meta_description(self):
         html = """
@@ -46,7 +56,7 @@ class StoreDirectoryTests(unittest.TestCase):
         </html>
         """
 
-        store = extract_store(html, "https://www.lego.com/en-us/stores/example")
+        store = extract_store(html, "https://www.lego.com/en-us/stores/store/example")
 
         self.assertEqual(store["name"], "LEGO Store Example")
         self.assertEqual(
@@ -111,14 +121,14 @@ class StoreDirectoryTests(unittest.TestCase):
         html = "<html><body><h1>Page heading</h1></body></html>"
         store = extract_store(
             html,
-            "https://www.lego.com/en-us/stores/example",
+            "https://www.lego.com/en-us/stores/store/example",
             "Directory label",
         )
         self.assertEqual(store["name"], "Page heading")
 
         without_heading = extract_store(
             "<html><body></body></html>",
-            "https://www.lego.com/en-us/stores/example",
+            "https://www.lego.com/en-us/stores/store/example",
             "Directory label",
         )
         self.assertEqual(without_heading["name"], "Directory label")
@@ -132,13 +142,13 @@ class StoreDirectoryTests(unittest.TestCase):
         </body></html>
         """
 
-        store = extract_store(html, "https://www.lego.com/en-us/stores/example")
+        store = extract_store(html, "https://www.lego.com/en-us/stores/store/example")
 
         self.assertEqual(store["address"], "1 Brick Road New York, NY 10001")
         self.assertEqual(store["phone"], "+1-555-0100")
 
     def test_cached_raw_pages_can_be_reexported_without_network_requests(self):
-        directory_html = '<a href="/en-us/stores/example">Example store</a>'
+        directory_html = '<a href="/en-us/stores/store/example">Example store</a>'
         store_html = """
         <html><body>
           <h1>Example store</h1>
@@ -163,7 +173,7 @@ class StoreDirectoryTests(unittest.TestCase):
             self.assertEqual(cache["directory"]["html"], directory_html)
             self.assertEqual(
                 cache["store_pages"][
-                    "https://www.lego.com/en-us/stores/example"
+                    "https://www.lego.com/en-us/stores/store/example"
                 ]["html"],
                 store_html,
             )
@@ -180,7 +190,7 @@ class StoreDirectoryTests(unittest.TestCase):
         self.assertEqual(cached_export, first_export)
 
     def test_cache_only_fails_instead_of_fetching_missing_store_pages(self):
-        directory_html = '<a href="/en-us/stores/example">Example store</a>'
+        directory_html = '<a href="/en-us/stores/store/example">Example store</a>'
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             cache_path = Path(temporary_directory) / "store_cache.json"
@@ -205,7 +215,7 @@ class StoreDirectoryTests(unittest.TestCase):
                     collect_stores(cache_path=cache_path, cache_only=True)
 
     def test_refresh_updates_selected_pages_without_dropping_other_cache(self):
-        directory_html = '<a href="/en-us/stores/example">Example store</a>'
+        directory_html = '<a href="/en-us/stores/store/example">Example store</a>'
         old_page = {
             "label": "Old label",
             "html": "<html><body><h1>Old</h1></body></html>",
@@ -222,8 +232,8 @@ class StoreDirectoryTests(unittest.TestCase):
                             "html": directory_html,
                         },
                         "store_pages": {
-                            "https://www.lego.com/en-us/stores/example": old_page,
-                            "https://www.lego.com/en-us/stores/other": old_page,
+                            "https://www.lego.com/en-us/stores/store/example": old_page,
+                            "https://www.lego.com/en-us/stores/store/other": old_page,
                         },
                     }
                 ),
@@ -244,7 +254,9 @@ class StoreDirectoryTests(unittest.TestCase):
             self.assertEqual(stores[0]["name"], "Updated")
             cache = json.loads(cache_path.read_text(encoding="utf-8"))
             self.assertEqual(
-                cache["store_pages"]["https://www.lego.com/en-us/stores/other"],
+                cache["store_pages"][
+                    "https://www.lego.com/en-us/stores/store/other"
+                ],
                 old_page,
             )
 

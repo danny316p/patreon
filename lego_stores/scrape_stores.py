@@ -2,10 +2,10 @@
 """Collect and summarize stores listed in the LEGO Store Directory.
 
 Usage:
-    python lego_stores/scrape_stores.py
-    python lego_stores/scrape_stores.py --store-url https://www.lego.com/en-us/stores/new-york
-    python lego_stores/scrape_stores.py --limit 5 --output stores.md
-    python lego_stores/scrape_stores.py --cache-only --output stores.md
+    python3 lego_stores/scrape_stores.py
+    python3 lego_stores/scrape_stores.py --store-url https://www.lego.com/en-us/stores/store/5th-avenue
+    python3 lego_stores/scrape_stores.py --limit 5 --output stores.md
+    python3 lego_stores/scrape_stores.py --cache-only --output stores.md
 """
 
 from __future__ import annotations
@@ -144,9 +144,9 @@ def is_store_url(url: str, base_url: str = DIRECTORY_URL) -> bool:
     return (
         parsed.scheme == "https"
         and parsed.hostname == LEGO_HOST
-        and len(path_parts) == 3
-        and path_parts[:2] == ["en-us", "stores"]
-        and path_parts[2].lower() not in NON_STORE_ROUTES
+        and len(path_parts) == 4
+        and path_parts[:3] == ["en-us", "stores", "store"]
+        and path_parts[3].lower() not in NON_STORE_ROUTES
     )
 
 
