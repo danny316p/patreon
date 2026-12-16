@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 import venv
+from collections.abc import Callable
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -628,7 +629,12 @@ def collect_stores(
     cache_path: Path = DEFAULT_CACHE_PATH,
     refresh: bool = False,
     cache_only: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> list[dict[str, object]]:
+    def report(message: str) -> None:
+        if progress is not None:
+            progress(message)
+
     cache = load_cache(cache_path)
     store_pages = cache["store_pages"]
     if not isinstance(store_pages, dict):
@@ -644,6 +650,7 @@ def collect_stores(
         else:
             directory = cache.get("directory")
             if directory_html is not None:
+                report("Reading store links from the supplied directory HTML.")
                 html = directory_html
                 urls = store_links(html)
                 cache["directory"] = {
@@ -670,6 +677,7 @@ def collect_stores(
                 else:
                     urls = store_links(html)
                 if not urls and not cache_only:
+                    report("Refreshing the JavaScript-rendered store directory...")
                     html = browser.fetch(DIRECTORY_URL)
                     urls = browser.directory_store_links()
                     if not urls:
@@ -682,12 +690,15 @@ def collect_stores(
                         ],
                     }
                     save_cache(cache_path, cache)
+                elif urls:
+                    report("Loaded the store directory from cache.")
             elif cache_only:
                 raise RuntimeError(
                     f"Directory page is not cached (cache: {cache_path}); run once "
                     "without --cache-only to fetch it."
                 )
             else:
+                report("Loading the JavaScript-rendered store directory...")
                 html = browser.fetch(DIRECTORY_URL)
                 urls = browser.directory_store_links()
                 if not urls:
@@ -706,25 +717,44 @@ def collect_stores(
                     "JavaScript-rendered directory loaded correctly, or provide "
                     "directory HTML containing store-page links with --input."
                 )
+            report(f"Found {len(urls)} store link(s).")
+        available_count = len(urls)
         if limit is not None:
             urls = urls[:limit]
+            if limit < available_count:
+                report(
+                    f"Processing {len(urls)} of {available_count} store(s) "
+                    "because of --limit."
+                )
+        elif store_url:
+            report("Processing 1 store.")
+        else:
+            report(f"Processing {len(urls)} store(s).")
 
-        for url, label in urls:
+        for index, (url, label) in enumerate(urls, start=1):
+            store_name = (
+                label
+                or url.rstrip("/").rsplit("/", 1)[-1].replace("-", " ").title()
+            )
             page = None if refresh else store_pages.get(url)
             if not isinstance(page, dict) or not isinstance(page.get("html"), str):
                 if cache_only:
                     raise RuntimeError(
                         f"Store page is not cached: {url} (cache: {cache_path})"
                     )
+                report(f"Store {index}/{len(urls)}: downloading {store_name}...")
                 if fetched_any:
                     time.sleep(delay)
                 page = {"label": label, "html": browser.fetch(url)}
                 store_pages[url] = page
                 save_cache(cache_path, cache)
                 fetched_any = True
+            else:
+                report(f"Store {index}/{len(urls)}: using cached {store_name}.")
             stores.append(
                 extract_store(page["html"], url, str(page.get("label") or label))
             )
+    report(f"Finished processing {len(stores)} store(s).")
     return stores
 
 
@@ -783,7 +813,14 @@ def main() -> int:
 
     try:
         if not args.cache_only:
+            print("Preparing scraper and browser...", file=sys.stderr, flush=True)
             prepare_runtime()
+        else:
+            print(
+                "Using cached pages only; network access is disabled.",
+                file=sys.stderr,
+                flush=True,
+            )
         directory_html = (
             args.input.read_text(encoding="utf-8") if args.input else None
         )
@@ -795,6 +832,7 @@ def main() -> int:
             cache_path=args.cache_file,
             refresh=args.refresh,
             cache_only=args.cache_only,
+            progress=lambda message: print(message, file=sys.stderr, flush=True),
         )
         markdown = "\n\n".join(render_store(store) for store in stores) + "\n"
         if args.output:

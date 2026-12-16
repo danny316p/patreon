@@ -10,6 +10,8 @@ python3 lego_stores/scrape_stores.py --limit 5 --output stores.md
 
 Later launches reuse the environment and browser. On Ubuntu/WSL, if Chromium reports missing system libraries, install them once with `sudo lego_stores/.venv/bin/python -m playwright install-deps chromium` and run the scraper again. If Python reports that `venv` is unavailable, install it with `sudo apt install python3-venv`.
 
+The scraper prints progress to stderr while it prepares the browser, loads the directory, and processes each store, so long runs visibly advance without mixing status messages into Markdown written to stdout.
+
 Output uses a compact store-list format: the bold store name, address, and phone on the first line, followed by opening hours on the next line. Matching hours for consecutive days are grouped into a day range, and 24-hour times are converted to AM/PM.
 
 Scrape a single store:

@@ -200,6 +200,7 @@ class StoreDirectoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             cache_path = Path(temporary_directory) / "store_cache.json"
             browser = mock_browser([directory_html, store_html])
+            progress_messages = []
             with patch(
                 "scrape_stores.BrowserFetcher",
                 return_value=browser,
@@ -207,8 +208,13 @@ class StoreDirectoryTests(unittest.TestCase):
                 first_export = collect_stores(
                     cache_path=cache_path,
                     delay=0,
+                    progress=progress_messages.append,
                 )
                 self.assertEqual(browser.fetch.call_count, 2)
+
+            self.assertIn("Found 1 store link(s).", progress_messages)
+            self.assertIn("Store 1/1: downloading Example store...", progress_messages)
+            self.assertEqual(progress_messages[-1], "Finished processing 1 store(s).")
 
             cache = json.loads(cache_path.read_text(encoding="utf-8"))
             self.assertEqual(cache["directory"]["html"], directory_html)
@@ -220,13 +226,18 @@ class StoreDirectoryTests(unittest.TestCase):
             )
 
             browser = mock_browser([])
+            cached_progress = []
             with patch("scrape_stores.BrowserFetcher", return_value=browser):
                 cached_export = collect_stores(
                     cache_path=cache_path,
                     cache_only=True,
+                    progress=cached_progress.append,
                 )
 
         self.assertEqual(cached_export, first_export)
+        self.assertIn("Loaded the store directory from cache.", cached_progress)
+        self.assertIn("Store 1/1: using cached Example store.", cached_progress)
+        self.assertEqual(cached_progress[-1], "Finished processing 1 store(s).")
         browser.fetch.assert_not_called()
 
     def test_javascript_directory_routes_are_saved_for_offline_exports(self):
