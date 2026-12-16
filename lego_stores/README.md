@@ -2,12 +2,13 @@
 
 This Python utility uses headless Chromium to load the JavaScript-rendered [LEGO Store Directory](https://www.lego.com/en-us/stores/directory), visits its store pages at a modest rate, and writes a Markdown list with each store's name, address, phone number, and opening hours when available.
 
-Install the Python dependency and Chromium before running the scraper:
+Run it directly; the first launch creates an isolated `.venv` in `lego_stores`, installs the Python dependencies, downloads Chromium, and then starts the scraper:
 
 ```sh
-python3 -m pip install -r lego_stores/requirements.txt
-python3 -m playwright install chromium
+python3 lego_stores/scrape_stores.py --limit 5 --output stores.md
 ```
+
+Later launches reuse the environment and browser. On Ubuntu/WSL, if Chromium reports missing system libraries, install them once with `sudo lego_stores/.venv/bin/python -m playwright install-deps chromium` and run the scraper again. If Python reports that `venv` is unavailable, install it with `sudo apt install python3-venv`.
 
 Output uses a compact store-list format: the bold store name, address, and phone on the first line, followed by opening hours on the next line. Matching hours for consecutive days are grouped into a day range, and 24-hour times are converted to AM/PM.
 
@@ -42,3 +43,5 @@ Summaries are best-effort and include only fields available in the fetched page.
 ```sh
 python3 -m unittest discover -s lego_stores
 ```
+
+The test command uses the current Python environment and does not trigger dependency setup.

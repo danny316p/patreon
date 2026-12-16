@@ -11,11 +11,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 import time
+import venv
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -29,6 +32,106 @@ REQUEST_TIMEOUT = 30
 NON_STORE_ROUTES = {"directory", "events"}
 CACHE_VERSION = 1
 DEFAULT_CACHE_PATH = Path(__file__).with_name("store_cache.json")
+VENV_PATH = Path(__file__).with_name(".venv")
+
+
+def _venv_python() -> Path:
+    if os.name == "nt":
+        return VENV_PATH / "Scripts" / "python.exe"
+    return VENV_PATH / "bin" / "python"
+
+
+def _has_playwright(python: Path) -> bool:
+    result = subprocess.run(
+        [str(python), "-c", "import playwright"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def _chromium_executable(python: Path) -> Path:
+    result = subprocess.run(
+        [
+            str(python),
+            "-c",
+            "from playwright.sync_api import sync_playwright; "
+            "p = sync_playwright().start(); "
+            "print(p.chromium.executable_path); p.stop()",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return Path(result.stdout.strip())
+
+
+def _install_chromium(python: Path) -> None:
+    try:
+        subprocess.run(
+            [str(python), "-m", "playwright", "install", "chromium"],
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            "Could not install Chromium. Check your internet connection and "
+            "try running this script again."
+        ) from exc
+
+
+def prepare_runtime() -> None:
+    """Create an isolated environment and install Playwright/Chromium as needed."""
+    if importlib.util.find_spec("playwright") is not None:
+        python = Path(sys.executable)
+    else:
+        python = _venv_python()
+        if not python.exists():
+            print(
+                f"Creating an isolated Python environment at {VENV_PATH}...",
+                file=sys.stderr,
+            )
+            try:
+                venv.create(VENV_PATH, with_pip=True)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                raise RuntimeError(
+                    "Could not create the Python environment. On Ubuntu/WSL, "
+                    "install venv support with `sudo apt install python3-venv`."
+                ) from exc
+
+        if not _has_playwright(python):
+            print("Installing scraper dependencies...", file=sys.stderr)
+            try:
+                subprocess.run(
+                    [
+                        str(python),
+                        "-m",
+                        "pip",
+                        "install",
+                        "-r",
+                        str(Path(__file__).with_name("requirements.txt")),
+                    ],
+                    check=True,
+                )
+            except subprocess.CalledProcessError as exc:
+                raise RuntimeError(
+                    "Could not install Python dependencies. Check your internet "
+                    "connection and try running this script again."
+                ) from exc
+
+    try:
+        chromium = _chromium_executable(python)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(
+            "Could not verify the Playwright installation. Try running this "
+            "script again."
+        ) from exc
+    if not chromium.is_file():
+        print("Installing headless Chromium...", file=sys.stderr)
+        _install_chromium(python)
+
+    if python.resolve() != Path(sys.executable).resolve():
+        os.execv(str(python), [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
 
 
 class PageParser(HTMLParser):
@@ -149,8 +252,8 @@ class BrowserFetcher:
         except ImportError as exc:
             raise RuntimeError(
                 "Playwright is required. Install dependencies with "
-                "`python3 -m pip install -r lego_stores/requirements.txt`, then "
-                "install Chromium with `python3 -m playwright install chromium`."
+                "`python3 -m pip install -r lego_stores/requirements.txt`, or run "
+                "this script directly to set up an isolated environment."
             ) from exc
 
         self._playwright_error = PlaywrightError
@@ -162,8 +265,9 @@ class BrowserFetcher:
             self._playwright.stop()
             self._playwright = None
             raise RuntimeError(
-                "Could not start headless Chromium. Install it with "
-                "`python3 -m playwright install chromium`."
+                "Could not start headless Chromium. On Ubuntu/WSL, install its "
+                f"system libraries with `sudo {sys.executable} -m playwright "
+                "install-deps chromium`."
             ) from exc
         self._page = self._browser.new_page(user_agent=USER_AGENT)
 
@@ -678,6 +782,8 @@ def main() -> int:
         parser.error("--cache-only and --refresh cannot be used together")
 
     try:
+        if not args.cache_only:
+            prepare_runtime()
         directory_html = (
             args.input.read_text(encoding="utf-8") if args.input else None
         )

@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ from scrape_stores import (
     extract_store,
     is_store_url,
     opening_hours_text,
+    prepare_runtime,
     render_store,
     store_links,
 )
@@ -24,6 +26,35 @@ def mock_browser(responses):
 
 
 class StoreDirectoryTests(unittest.TestCase):
+    def test_missing_playwright_bootstraps_venv_and_restarts_with_it(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            python = Path(temporary_directory) / "bin" / "python"
+            browser = Path(temporary_directory) / "chromium"
+            command_results = [
+                subprocess.CompletedProcess([], 1),
+                subprocess.CompletedProcess([], 0),
+                subprocess.CompletedProcess([], 0, stdout=str(browser)),
+                subprocess.CompletedProcess([], 0),
+            ]
+
+            with (
+                patch("scrape_stores.importlib.util.find_spec", return_value=None),
+                patch("scrape_stores._venv_python", return_value=python),
+                patch("scrape_stores.venv.create") as create_venv,
+                patch(
+                    "scrape_stores.subprocess.run",
+                    side_effect=command_results,
+                ) as run,
+                patch("scrape_stores.os.execv") as execv,
+            ):
+                prepare_runtime()
+
+            create_venv.assert_called_once()
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertIn("-r", commands[1])
+            self.assertEqual(commands[3][-2:], ["install", "chromium"])
+            execv.assert_called_once()
+
     def test_store_links_only_returns_store_pages_once(self):
         html = """
         <a href="/en-us/stores/directory">Directory</a>
