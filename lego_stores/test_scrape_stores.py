@@ -107,7 +107,7 @@ class StoreDirectoryTests(unittest.TestCase):
         self.assertEqual(
             render_store(store),
             "**LEGO Store Example** 1 Brick Road, New York, NY, 10001 "
-            "+1-555-0100\n\nMonday – Tuesday: 10 AM – 8 PM",
+            "+1-555-0100\nMonday – Tuesday: 10 AM – 8 PM",
         )
 
     def test_render_store_matches_compact_directory_style(self):
@@ -124,7 +124,7 @@ class StoreDirectoryTests(unittest.TestCase):
         self.assertEqual(
             render_store(store),
             "**Yorkdale** 1 Yorkdale Rd, Unit 55, Yorkdale Shopping Centre, "
-            "Toronto, M6A 3A1 437-782-8770\n\n"
+            "Toronto, M6A 3A1 437-782-8770\n"
             "Monday – Saturday: 10 AM – 9 PM Sunday: 11 AM – 7 PM",
         )
 

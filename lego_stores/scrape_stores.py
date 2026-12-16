@@ -574,7 +574,7 @@ def render_store(store: dict[str, object]) -> str:
     lines = [" ".join(facts)]
     hours = store["hours"]
     if hours:
-        lines.extend(["", " ".join(hours)])
+        lines.append(" ".join(hours))
     return "\n".join(lines)
 
 
