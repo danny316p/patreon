@@ -26,6 +26,15 @@ Scrape directory entries (the full directory can make many requests):
 python3 lego_stores/scrape_stores.py --limit 5 --output stores.md
 ```
 
+Filter the directory by country and/or state/province. Matching is case-insensitive; U.S. state names and two-letter abbreviations are interchangeable. Use the country name or code from the store's page; common U.S. and Canada aliases are recognized. When a location filter is used, `--limit` caps the number of matching stores, not the number of pages checked:
+
+```sh
+python3 lego_stores/scrape_stores.py --country US --state NY --output new-york-stores.md
+python3 lego_stores/scrape_stores.py --country Canada --limit 10 --output canadian-stores.md
+```
+
+Filtering requires reading store-page address data. Previously cached pages are reused; otherwise pages are fetched until the requested number of matches is found or the directory is exhausted.
+
 The scraper saves the raw directory page, its discovered store URLs, and each fetched store page to `lego_stores/store_cache.json`. Subsequent runs reuse cached pages and fetch only pages that are missing, so you can adjust the export format without re-requesting already cached pages. To guarantee a run makes no network requests, use `--cache-only`:
 
 ```sh

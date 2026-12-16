@@ -417,6 +417,68 @@ def address_text(address: object) -> str | None:
     return ", ".join(clean_text(str(part)) for part in parts if part) or None
 
 
+US_STATE_CODES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
+    "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
+    "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho",
+    "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
+    "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
+    "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada",
+    "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York",
+    "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
+    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+    "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah",
+    "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia",
+    "WI": "Wisconsin", "WY": "Wyoming", "DC": "District of Columbia",
+}
+COUNTRY_ALIASES = {
+    "us": {"us", "usa", "united states", "united states of america"},
+    "usa": {"us", "usa", "united states", "united states of america"},
+    "united states": {"us", "usa", "united states", "united states of america"},
+    "united states of america": {
+        "us", "usa", "united states", "united states of america"
+    },
+    "ca": {"ca", "can", "canada"},
+    "can": {"ca", "can", "canada"},
+    "canada": {"ca", "can", "canada"},
+}
+
+
+def address_value(address: object, key: str) -> str | None:
+    if not isinstance(address, dict):
+        return None
+    value = address.get(key)
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("alternateName") or value.get("@id")
+        if isinstance(value, str) and "://" in value:
+            value = urlparse(value).path.rstrip("/").rsplit("/", 1)[-1]
+    return clean_text(str(value)) if value else None
+
+
+def store_matches_location(
+    store: dict[str, object],
+    country: str | None = None,
+    state: str | None = None,
+) -> bool:
+    if country:
+        actual_country = str(store.get("country") or "").casefold()
+        expected_countries = COUNTRY_ALIASES.get(country.strip().casefold())
+        if expected_countries:
+            if actual_country not in expected_countries:
+                return False
+        elif actual_country != country.strip().casefold():
+            return False
+    if state:
+        actual_state = str(store.get("state") or "").strip()
+        expected_state = state.strip()
+        expected_state = US_STATE_CODES.get(expected_state.upper(), expected_state)
+        actual_state = US_STATE_CODES.get(actual_state.upper(), actual_state)
+        if actual_state.casefold() != expected_state.casefold():
+            return False
+    return True
+
+
 DAY_ORDER = (
     "Monday",
     "Tuesday",
@@ -545,6 +607,7 @@ def extract_store(html: str, url: str, directory_label: str = "") -> dict[str, o
     address = address_text((store or {}).get("address")) or (
         parser.addresses[0] if parser.addresses else None
     )
+    structured_address = (store or {}).get("address")
     phone = (store or {}).get("telephone") or (
         parser.phones[0] if parser.phones else None
     )
@@ -560,6 +623,8 @@ def extract_store(html: str, url: str, directory_label: str = "") -> dict[str, o
         "name": clean_text(str(name)),
         "url": url,
         "address": address,
+        "country": address_value(structured_address, "addressCountry"),
+        "state": address_value(structured_address, "addressRegion"),
         "phone": clean_text(str(phone)) if phone else None,
         "hours": hours,
     }
@@ -630,6 +695,8 @@ def collect_stores(
     refresh: bool = False,
     cache_only: bool = False,
     progress: Callable[[str], None] | None = None,
+    country: str | None = None,
+    state: str | None = None,
 ) -> list[dict[str, object]]:
     def report(message: str) -> None:
         if progress is not None:
@@ -719,7 +786,8 @@ def collect_stores(
                 )
             report(f"Found {len(urls)} store link(s).")
         available_count = len(urls)
-        if limit is not None:
+        filtering = bool(country or state)
+        if limit is not None and not filtering:
             urls = urls[:limit]
             if limit < available_count:
                 report(
@@ -728,9 +796,17 @@ def collect_stores(
                 )
         elif store_url:
             report("Processing 1 store.")
+        elif filtering and limit is not None:
+            report(
+                f"Searching {len(urls)} store(s) for location matches, "
+                f"up to {limit} result(s)."
+            )
+        elif filtering:
+            report(f"Filtering {len(urls)} store(s) by location.")
         else:
             report(f"Processing {len(urls)} store(s).")
 
+        matched_stores = []
         for index, (url, label) in enumerate(urls, start=1):
             store_name = (
                 label
@@ -751,9 +827,21 @@ def collect_stores(
                 fetched_any = True
             else:
                 report(f"Store {index}/{len(urls)}: using cached {store_name}.")
-            stores.append(
-                extract_store(page["html"], url, str(page.get("label") or label))
+            store = extract_store(
+                page["html"], url, str(page.get("label") or label)
             )
+            if store_matches_location(store, country=country, state=state):
+                if filtering:
+                    matched_stores.append(store)
+                    report(
+                        f"Location match {len(matched_stores)}: {store['name']}."
+                    )
+                if filtering and limit is not None and len(matched_stores) >= limit:
+                    break
+                if not filtering:
+                    stores.append(store)
+        if filtering:
+            stores = matched_stores
     report(f"Finished processing {len(stores)} store(s).")
     return stores
 
@@ -772,7 +860,18 @@ def main() -> int:
     parser.add_argument(
         "--limit",
         type=int,
-        help="Scrape at most this many directory entries.",
+        help=(
+            "Scrape at most this many directory entries; with --country or "
+            "--state, return up to this many matching stores."
+        ),
+    )
+    parser.add_argument(
+        "--country",
+        help="Keep stores in this country (case-insensitive; e.g. US or Canada).",
+    )
+    parser.add_argument(
+        "--state",
+        help="Keep stores in this state/province (case-insensitive; e.g. NY or Ontario).",
     )
     parser.add_argument(
         "--delay",
@@ -833,6 +932,8 @@ def main() -> int:
             refresh=args.refresh,
             cache_only=args.cache_only,
             progress=lambda message: print(message, file=sys.stderr, flush=True),
+            country=args.country,
+            state=args.state,
         )
         markdown = "\n\n".join(render_store(store) for store in stores) + "\n"
         if args.output:

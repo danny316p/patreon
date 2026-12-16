@@ -14,6 +14,7 @@ from scrape_stores import (
     prepare_runtime,
     render_store,
     store_links,
+    store_matches_location,
 )
 
 
@@ -104,11 +105,65 @@ class StoreDirectoryTests(unittest.TestCase):
         )
         self.assertEqual(store["phone"], "+1-555-0100")
         self.assertEqual(store["hours"], ["Monday – Tuesday: 10 AM – 8 PM"])
+        self.assertEqual(store["country"], "US")
+        self.assertEqual(store["state"], "NY")
         self.assertEqual(
             render_store(store),
             "**LEGO Store Example** 1 Brick Road, New York, NY, 10001 "
             "+1-555-0100\nMonday – Tuesday: 10 AM – 8 PM",
         )
+
+    def test_country_and_state_filters_match_common_codes_and_names(self):
+        store = {
+            "country": "United States",
+            "state": "NY",
+        }
+
+        self.assertTrue(store_matches_location(store, country="US", state="New York"))
+        self.assertTrue(store_matches_location(store, country="United States", state="ny"))
+        self.assertFalse(store_matches_location(store, country="Canada"))
+        self.assertFalse(store_matches_location(store, state="Ontario"))
+
+    def test_location_filters_return_matching_stores_and_limit_matches(self):
+        directory_html = """
+        <a href="/en-us/stores/store/toronto">Toronto</a>
+        <a href="/en-us/stores/store/new-york">New York</a>
+        <a href="/en-us/stores/store/california">California</a>
+        """
+        toronto_html = """
+        <script type="application/ld+json">
+        {"@type":"Store","name":"Toronto","address":{
+          "addressCountry":"CA","addressRegion":"ON"}}
+        </script>
+        """
+        new_york_html = """
+        <script type="application/ld+json">
+        {"@type":"Store","name":"New York","address":{
+          "addressCountry":"US","addressRegion":"NY"}}
+        </script>
+        """
+        california_html = """
+        <script type="application/ld+json">
+        {"@type":"Store","name":"California","address":{
+          "addressCountry":"US","addressRegion":"CA"}}
+        </script>
+        """
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            browser = mock_browser(
+                [directory_html, toronto_html, new_york_html, california_html]
+            )
+            with patch("scrape_stores.BrowserFetcher", return_value=browser):
+                stores = collect_stores(
+                    cache_path=Path(temporary_directory) / "cache.json",
+                    country="US",
+                    state="NY",
+                    limit=1,
+                    delay=0,
+                )
+
+        self.assertEqual([store["name"] for store in stores], ["New York"])
+        self.assertEqual(browser.fetch.call_count, 3)
 
     def test_render_store_matches_compact_directory_style(self):
         store = {
