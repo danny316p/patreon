@@ -5,5 +5,7 @@
   "platform_url": "https://www.patreon.com",
   "profile_url": "https://www.patreon.com/cw/YourCreatorSlug/quips",
   "user_agent": "Mozilla/5.0 (compatible; PatreonQuipArchive/1.0)",
-  "archive_filename_template": "Patreon_Quips_{year}.md"
+  "archive_filename_template": "Patreon_Quips_{year}.md",
+  "discord_start_date": "",
+  "discord_public_webhook": ""
 }
