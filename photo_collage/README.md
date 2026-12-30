@@ -5,6 +5,8 @@ the photos out in a near-square grid, keeps their original dimensions, adds
 12-pixel white gutters, and writes JPEG output at quality 92. ImageMagick 6 or
 7 must be installed and available on `PATH`. Repeated inputs that refer to the
 same file are included only once; at least two distinct photos are required.
+The script refuses to use an input file as the output and builds the collage
+in a temporary file before replacing the destination.
 
 ```sh
 bash photo_collage/create_collage.sh collage.jpg photo1.jpg photo2.jpg photo3.jpg

@@ -31,8 +31,8 @@ for image in "${images[@]}"; do
     printf 'Error: input file not found: %s\n' "$image" >&2
     exit 2
   fi
-  if [[ -e $output && $image -ef $output ]]; then
-    printf 'Error: output file cannot also be an input file: %s\n' "$output" >&2
+  if [[ $image == "$output" || $image -ef $output ]]; then
+    printf 'Error: refusing to overwrite input file: %s\n' "$image" >&2
     exit 2
   fi
 
@@ -67,6 +67,14 @@ else
   printf 'Error: ImageMagick was not found; install ImageMagick 6 or 7 and add it to PATH\n' >&2
   exit 127
 fi
+
+temporary_directory=$(mktemp -d "${output}.tmp.XXXXXX")
+temporary_output=$temporary_directory/collage.jpg
+cleanup() {
+  rm -f -- "$temporary_output"
+  rmdir -- "$temporary_directory"
+}
+trap cleanup EXIT
 
 if (( patreon_mode )); then
   if ! dimensions=$("${identify_command[@]}" -format '%w %h' "${images[0]}"); then
@@ -117,7 +125,8 @@ if (( patreon_mode )); then
       -background white \
       -extent 1920x1080 \
       -quality 92 \
-      "$output"
+      "$temporary_output"
+  mv -f -- "$temporary_output" "$output"
   printf 'Created %s at 1920x1080 from %d photos (%d columns, Patreon layout)\n' \
     "$output" "$photo_count" "$columns"
 else
@@ -132,6 +141,7 @@ else
     -tile "${columns}x" \
     -geometry +12+12 \
     -quality 92 \
-    "$output"
+    "$temporary_output"
+  mv -f -- "$temporary_output" "$output"
   printf 'Created %s from %d photos (%d columns)\n' "$output" "${#images[@]}" "$columns"
 fi
