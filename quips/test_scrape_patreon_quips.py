@@ -1,9 +1,12 @@
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import date
 from pathlib import Path
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 
@@ -60,6 +63,28 @@ class DiscordExportTests(unittest.TestCase):
     def test_webhook_requires_start_date(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "before enabling Discord export"):
             scraper.discord_webhook({**self.config, "discord_start_date": ""})
+
+    def test_blank_webhook_reports_that_export_is_disabled(self) -> None:
+        payload = {
+            "data": [
+                {
+                    "attributes": {
+                        "footer": {"pagination": {"cursor": None}}
+                    }
+                }
+            ]
+        }
+        output = io.StringIO()
+        with (
+            patch.object(scraper, "fetch_json", return_value=payload),
+            patch.object(scraper, "get_feed_posts", return_value=[]),
+            redirect_stdout(output),
+        ):
+            scraper.scrape(
+                Path(self.temp_dir.name) / "Patreon_Quips_2026.md",
+                {**self.config, "discord_public_webhook": ""},
+            )
+        self.assertIn("Discord export disabled", output.getvalue())
 
     def test_date_filter_excludes_quips_before_start_date(self) -> None:
         posts = [
@@ -121,6 +146,26 @@ class DiscordExportTests(unittest.TestCase):
             self.assertIn("Quip 42", payload["content"])
             self.assertIn(post["attributes"]["url"], payload["content"])
             self.assertEqual(payload["allowed_mentions"], {"parse": []})
+
+    def test_http_error_has_actionable_detail_without_webhook_secret(self) -> None:
+        secret_url = "https://discord.com/api/webhooks/123/super-secret-token"
+        error = HTTPError(
+            secret_url,
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(b'{"message":"Invalid Webhook Token","code":50027}'),
+        )
+        with patch.object(scraper, "urlopen", side_effect=error):
+            with self.assertRaisesRegex(
+                RuntimeError, "HTTP 401.*Invalid Webhook Token.*webhook token is invalid"
+            ) as caught:
+                scraper.send_discord_post(
+                    make_post("42", "2026-12-02T12:00:00+00:00"),
+                    secret_url,
+                    self.config,
+                )
+        self.assertNotIn("super-secret-token", str(caught.exception))
 
     def test_archived_quips_are_checked_for_unsent_posts_after_cutoff(self) -> None:
         archive_path = Path(self.temp_dir.name) / "Patreon_Quips_2026.md"

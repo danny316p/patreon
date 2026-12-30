@@ -226,6 +226,40 @@ def published_date(post: dict) -> date | None:
         ) from exc
 
 
+def discord_http_error(exc: HTTPError, post_id: str) -> RuntimeError:
+    response_body = exc.read().decode("utf-8", errors="replace")
+    try:
+        response_data = json.loads(response_body)
+    except json.JSONDecodeError:
+        response_data = {}
+    details = []
+    if isinstance(response_data, dict):
+        message = response_data.get("message")
+        code = response_data.get("code")
+        retry_after = response_data.get("retry_after")
+        if isinstance(message, str) and message:
+            details.append(message)
+        if code is not None:
+            details.append(f"Discord error code {code}")
+        if retry_after is not None:
+            details.append(f"retry after {retry_after} seconds")
+
+    suggestions = {
+        400: "Check the message payload and Discord's character limit.",
+        401: "The webhook token is invalid or has been rotated.",
+        403: "The webhook is not permitted to post in its channel.",
+        404: "The webhook may have been deleted or its URL is incorrect.",
+        429: "Discord rate-limited the webhook; retry after the indicated delay.",
+    }
+    detail_text = f" {' '.join(details)}" if details else ""
+    suggestion = suggestions.get(exc.code)
+    suggestion_text = f" {suggestion}" if suggestion else ""
+    return RuntimeError(
+        f"Discord rejected Patreon post {post_id} with HTTP {exc.code}."
+        f"{detail_text}{suggestion_text}"
+    )
+
+
 def send_discord_post(
     post: dict, webhook_url: str, config: dict[str, str]
 ) -> None:
@@ -267,12 +301,11 @@ def send_discord_post(
                     f"{response.status}."
                 )
     except HTTPError as exc:
-        raise RuntimeError(
-            f"Discord rejected Patreon post {post_id} with HTTP {exc.code}."
-        ) from exc
+        raise discord_http_error(exc, post_id) from exc
     except (URLError, TimeoutError) as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
         raise RuntimeError(
-            f"Discord delivery failed for Patreon post {post_id} due to a network error."
+            f"Discord delivery failed for Patreon post {post_id}: {reason}"
         ) from exc
 
 
@@ -288,6 +321,11 @@ def export_discord_posts(
             pending_posts.append(post)
             pending_ids.add(post_id)
 
+    print(
+        f"Discord export found {len(pending_ids)} eligible quip(s): "
+        f"{len(exported_ids.intersection(pending_ids))} already exported, "
+        f"{len(pending_posts)} to send."
+    )
     for post in pending_posts:
         send_discord_post(post, webhook_url, config)
         exported_ids.add(str(post["id"]))
@@ -612,6 +650,16 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
     discord = discord_webhook(config)
     webhook_url = discord[0] if discord else None
     discord_start_date = discord[1] if discord else None
+    if discord:
+        print(
+            "Discord export enabled; inclusive start date: "
+            f"{discord_start_date.isoformat()}. Webhook URL is not displayed."
+        )
+    else:
+        print(
+            "Discord export disabled: discord_public_webhook is empty in "
+            f"{CONFIG_PATH}."
+        )
     discord_posts = []
     discord_seen_ids = set()
     if output_path.exists() and not output_path.is_file():
@@ -636,6 +684,10 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
         raise RuntimeError("Patreon returned no Quips feed section.")
 
     feed_posts = get_feed_posts(payload)
+    discord_scanned_posts = len(feed_posts)
+    discord_undated_count = sum(
+        published_date(post) is None for post in feed_posts
+    )
     new_posts, stop_id = collect_new_posts(feed_posts, known_ids)
     known_ids.update(str(post["id"]) for post in new_posts)
     if discord_start_date:
@@ -659,6 +711,10 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
         page_posts = get_feed_posts(page)
         if not page_posts:
             break
+        discord_scanned_posts += len(page_posts)
+        discord_undated_count += sum(
+            published_date(post) is None for post in page_posts
+        )
 
         if discord_start_date:
             discord_posts.extend(
@@ -729,11 +785,25 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
             print("Reached the end of the available Quips feed.")
 
     if webhook_url:
+        print(
+            f"Discord cutoff scan: {discord_scanned_posts} feed post(s) scanned; "
+            f"{len(discord_posts)} met the start date."
+        )
+        if discord_undated_count:
+            print(
+                f"Discord export skipped {discord_undated_count} feed post(s) "
+                "with no publication date."
+            )
         exported_count = export_discord_posts(
             discord_posts, webhook_url, config
         )
-        if not exported_count:
-            print("No unexported quips found on or after the Discord start date.")
+        if exported_count:
+            print(f"Discord export completed: sent {exported_count} quip(s).")
+        else:
+            print(
+                "Discord export completed: no unexported quips found on or "
+                "after the configured start date."
+            )
     return len(new_posts)
 
 
