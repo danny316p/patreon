@@ -7,5 +7,10 @@
   "user_agent": "Mozilla/5.0 (compatible; PatreonQuipArchive/1.0)",
   "archive_filename_template": "Patreon_Quips_{year}.md",
   "discord_start_date": "",
-  "discord_public_webhook": ""
+  "discord_public_webhook": "",
+  "flickr_api_key": "",
+  "flickr_api_secret": "",
+  "flickr_oauth_token": "",
+  "flickr_oauth_token_secret": "",
+  "flickr_photoset_id": ""
 }
