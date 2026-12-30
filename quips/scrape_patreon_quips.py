@@ -9,27 +9,33 @@ Creator details and the default archive filename template are loaded from the
 adjacent patreon_config.json file. Start by copying
 quips/patreon_config.example.json to quips/patreon_config.json, then replace
 the example values. Featured images are downloaded beside the archive in an
-archive-specific images directory.
+archive-specific images directory. Discord export runs when
+discord_public_webhook and discord_start_date are configured in the local
+patreon_config.json. Set discord_start_date to the inclusive YYYY-MM-DD date
+from which quips should be exported. Export runs on each scraper run.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlparse, urlsplit
 from urllib.request import Request, urlopen
 
 
 API_PATH = "/api/quick_posts_feed/v1"
 PAGE_SIZE = 10
 CONFIG_PATH = Path(__file__).with_name("patreon_config.json")
+DISCORD_STATE_PATH = CONFIG_PATH.with_name("Patreon_Discord_Exported.json")
+DISCORD_MESSAGE_LIMIT = 2000
 ARCHIVE_FOOTER = (
     ". Entries are listed newest first; Patreon displayed the newest entry "
     "as “Yesterday” when collected.\n\n"
@@ -83,7 +89,211 @@ def load_config() -> dict[str, str]:
             "archive_filename_template must be a filename containing the {year} "
             "placeholder."
         )
+    start_date = config.get("discord_start_date", "")
+    if not isinstance(start_date, str):
+        raise RuntimeError("discord_start_date must be an ISO date string.")
+    if start_date:
+        try:
+            parsed_start_date = date.fromisoformat(start_date)
+        except ValueError as exc:
+            raise RuntimeError(
+                "discord_start_date must use YYYY-MM-DD format."
+            ) from exc
+        if parsed_start_date.isoformat() != start_date:
+            raise RuntimeError("discord_start_date must use YYYY-MM-DD format.")
+    webhook_url = config.get("discord_public_webhook", "")
+    if not isinstance(webhook_url, str):
+        raise RuntimeError("discord_public_webhook must be a string.")
     return config
+
+
+def discord_webhook(config: dict[str, str]) -> tuple[str, date] | None:
+    webhook_url = config.get("discord_public_webhook", "").strip()
+    if not webhook_url:
+        return None
+
+    start_date = config.get("discord_start_date", "")
+    if not start_date:
+        raise RuntimeError(
+            f"Set discord_start_date in {CONFIG_PATH} before enabling Discord export."
+        )
+    try:
+        parsed_start_date = date.fromisoformat(start_date)
+    except ValueError as exc:
+        raise RuntimeError("discord_start_date must use YYYY-MM-DD format.") from exc
+
+    try:
+        parsed_url = urlsplit(webhook_url)
+        webhook_port = parsed_url.port
+    except ValueError as exc:
+        raise RuntimeError(
+            "discord_public_webhook must contain an HTTPS Discord webhook URL."
+        ) from exc
+    if (
+        parsed_url.scheme != "https"
+        or parsed_url.hostname not in ("discord.com", "discordapp.com")
+        or parsed_url.username is not None
+        or parsed_url.password is not None
+        or webhook_port not in (None, 443)
+        or not re.fullmatch(r"/api/webhooks/\d+/[^/]+", parsed_url.path)
+    ):
+        raise RuntimeError(
+            "discord_public_webhook must contain an HTTPS Discord webhook URL."
+        )
+    return webhook_url, parsed_start_date
+
+
+def discord_webhook_key(webhook_url: str) -> str:
+    webhook_id = urlsplit(webhook_url).path.split("/")[3]
+    return hashlib.sha256(webhook_id.encode("utf-8")).hexdigest()
+
+
+def discord_exported_ids(webhook_url: str) -> set[str]:
+    try:
+        state = json.loads(DISCORD_STATE_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Discord export state {DISCORD_STATE_PATH} is not valid JSON."
+        ) from exc
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not read Discord export state {DISCORD_STATE_PATH}: {exc}"
+        ) from exc
+    if not isinstance(state, dict):
+        raise RuntimeError(
+            f"Discord export state {DISCORD_STATE_PATH} must contain a JSON object."
+        )
+
+    webhook_key = discord_webhook_key(webhook_url)
+    exported_ids = state.get(webhook_key, [])
+    if not isinstance(exported_ids, list) or any(
+        not isinstance(post_id, str) for post_id in exported_ids
+    ):
+        raise RuntimeError(
+            f"Discord export state for the configured webhook is invalid."
+        )
+    return set(exported_ids)
+
+
+def save_discord_exported_ids(webhook_url: str, exported_ids: set[str]) -> None:
+    try:
+        state = json.loads(DISCORD_STATE_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        state = {}
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Discord export state {DISCORD_STATE_PATH} is not valid JSON."
+        ) from exc
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not read Discord export state {DISCORD_STATE_PATH}: {exc}"
+        ) from exc
+    if not isinstance(state, dict):
+        raise RuntimeError(
+            f"Discord export state {DISCORD_STATE_PATH} must contain a JSON object."
+        )
+
+    webhook_key = discord_webhook_key(webhook_url)
+    state[webhook_key] = sorted(exported_ids)
+    temporary_path = DISCORD_STATE_PATH.with_name(
+        f"{DISCORD_STATE_PATH.name}.{os.getpid()}.tmp"
+    )
+    try:
+        temporary_path.write_text(
+            json.dumps(state, indent=2) + "\n", encoding="utf-8"
+        )
+        temporary_path.replace(DISCORD_STATE_PATH)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not save Discord export state {DISCORD_STATE_PATH}: {exc}"
+        ) from exc
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def published_date(post: dict) -> date | None:
+    published_at = post.get("attributes", {}).get("published_at")
+    if not published_at:
+        return None
+    try:
+        return datetime.fromisoformat(published_at.replace("Z", "+00:00")).date()
+    except (AttributeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Invalid published_at value for Patreon post {post.get('id')}: "
+            f"{published_at}"
+        ) from exc
+
+
+def send_discord_post(
+    post: dict, webhook_url: str, config: dict[str, str]
+) -> None:
+    attributes = post.get("attributes", {})
+    post_id = str(post.get("id", ""))
+    post_url = attributes.get("url") or (
+        f"{config['platform_url'].rstrip('/')}/{config['creator_slug']}/posts/{post_id}"
+    )
+    post_date = published_date(post)
+    date_label = (
+        post_date.strftime("%B %d, %Y").replace(" 0", " ")
+        if post_date
+        else "Date unavailable"
+    )
+    body = render_post_body(post)
+    content = f"**{date_label}**\n{body}\n\n{post_url}"
+    if len(content) > DISCORD_MESSAGE_LIMIT:
+        raise RuntimeError(
+            f"Patreon post {post_id} exceeds Discord's "
+            f"{DISCORD_MESSAGE_LIMIT}-character message limit."
+        )
+
+    request = Request(
+        webhook_url,
+        data=json.dumps(
+            {"content": content, "allowed_mentions": {"parse": []}}
+        ).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": config["user_agent"],
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            if not 200 <= response.status < 300:
+                raise RuntimeError(
+                    f"Discord rejected Patreon post {post_id} with HTTP "
+                    f"{response.status}."
+                )
+    except HTTPError as exc:
+        raise RuntimeError(
+            f"Discord rejected Patreon post {post_id} with HTTP {exc.code}."
+        ) from exc
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError(
+            f"Discord delivery failed for Patreon post {post_id} due to a network error."
+        ) from exc
+
+
+def export_discord_posts(
+    posts: list[dict], webhook_url: str, config: dict[str, str]
+) -> int:
+    exported_ids = discord_exported_ids(webhook_url)
+    pending_posts = []
+    pending_ids = set()
+    for post in reversed(posts):
+        post_id = str(post.get("id", ""))
+        if post_id and post_id not in exported_ids and post_id not in pending_ids:
+            pending_posts.append(post)
+            pending_ids.add(post_id)
+
+    for post in pending_posts:
+        send_discord_post(post, webhook_url, config)
+        exported_ids.add(str(post["id"]))
+        save_discord_exported_ids(webhook_url, exported_ids)
+        print(f"Exported Patreon post {post['id']} to Discord.")
+    return len(pending_posts)
 
 
 def initial_feed_params(config: dict[str, str]) -> dict[str, str]:
@@ -361,6 +571,31 @@ def collect_new_posts(
     return new_posts, None
 
 
+def collect_discord_posts(
+    posts: list[dict], start_date: date, seen_ids: set[str]
+) -> list[dict]:
+    eligible_posts = []
+    for post in posts:
+        post_id = str(post.get("id", ""))
+        post_date = published_date(post)
+        if (
+            post_id
+            and post_id not in seen_ids
+            and post_date is not None
+            and post_date >= start_date
+        ):
+            eligible_posts.append(post)
+            seen_ids.add(post_id)
+    return eligible_posts
+
+
+def page_is_before_start_date(posts: list[dict], start_date: date) -> bool:
+    dates = [published_date(post) for post in posts]
+    return bool(dates) and all(
+        post_date is not None and post_date < start_date for post_date in dates
+    )
+
+
 def insert_entries(markdown: str, entries: str) -> str:
     first_entry = re.search(r"(?m)^## ", markdown)
     if first_entry:
@@ -374,6 +609,11 @@ def insert_entries(markdown: str, entries: str) -> str:
 
 
 def scrape(output_path: Path, config: dict[str, str]) -> int:
+    discord = discord_webhook(config)
+    webhook_url = discord[0] if discord else None
+    discord_start_date = discord[1] if discord else None
+    discord_posts = []
+    discord_seen_ids = set()
     if output_path.exists() and not output_path.is_file():
         raise RuntimeError(f"Archive path is not a file: {output_path}")
     if output_path.is_file():
@@ -395,15 +635,24 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
     if not sections:
         raise RuntimeError("Patreon returned no Quips feed section.")
 
-    new_posts, stop_id = collect_new_posts(get_feed_posts(payload), known_ids)
+    feed_posts = get_feed_posts(payload)
+    new_posts, stop_id = collect_new_posts(feed_posts, known_ids)
     known_ids.update(str(post["id"]) for post in new_posts)
+    if discord_start_date:
+        discord_posts.extend(
+            collect_discord_posts(feed_posts, discord_start_date, discord_seen_ids)
+        )
     cursor = (
         sections[0].get("attributes", {})
         .get("footer", {})
         .get("pagination", {})
         .get("cursor")
     )
-    while cursor and not stop_id:
+    if discord_start_date and page_is_before_start_date(
+        feed_posts, discord_start_date
+    ):
+        cursor = None
+    while cursor and (not stop_id or discord_start_date):
         params = page_feed_params(config)
         params["page[cursor]"] = cursor
         page = fetch_json("/section_feed", params, config)
@@ -411,10 +660,27 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
         if not page_posts:
             break
 
-        page_new_posts, stop_id = collect_new_posts(page_posts, known_ids)
-        new_posts.extend(page_new_posts)
-        known_ids.update(str(post["id"]) for post in page_new_posts)
+        if discord_start_date:
+            discord_posts.extend(
+                collect_discord_posts(
+                    page_posts, discord_start_date, discord_seen_ids
+                )
+            )
+            if not stop_id:
+                page_new_posts, stop_id = collect_new_posts(page_posts, known_ids)
+                new_posts.extend(page_new_posts)
+                known_ids.update(str(post["id"]) for post in page_new_posts)
+            reached_start_date = page_is_before_start_date(
+                page_posts, discord_start_date
+            )
+        else:
+            page_new_posts, stop_id = collect_new_posts(page_posts, known_ids)
+            new_posts.extend(page_new_posts)
+            known_ids.update(str(post["id"]) for post in page_new_posts)
+            reached_start_date = False
 
+        if reached_start_date:
+            break
         new_cursor = next_cursor(page)
         if new_cursor == cursor:
             raise RuntimeError("Patreon returned the same pagination cursor twice.")
@@ -432,32 +698,42 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
             print(f"Created empty quip archive at {output_path}; no quips were found.")
         else:
             print("No new quips found; the newest feed entry is already in the archive.")
-        return 0
+    else:
+        entries = "\n\n".join(
+            format_post(post, config, output_path) for post in new_posts
+        )
+        collected_date = datetime.now().strftime("%B %d, %Y").replace(" 0", " ")
+        if not markdown:
+            updated = (
+                archive_header(config)
+                + collected_date
+                + ARCHIVE_FOOTER
+                + entries
+                + "\n"
+            )
+        else:
+            updated = re.sub(
+                r"^(Public quips from .+?, collected )[^.]+(\. Entries are listed newest first;.*)$",
+                lambda match: match.group(1) + collected_date + match.group(2),
+                markdown,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            updated = insert_entries(updated, entries)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(updated, encoding="utf-8")
+        print(f"Saved {len(new_posts)} new quip(s) to {output_path}.")
+        if stop_id:
+            print(f"Stopped at previously saved quip {stop_id}.")
+        else:
+            print("Reached the end of the available Quips feed.")
 
-    entries = "\n\n".join(
-        format_post(post, config, output_path) for post in new_posts
-    )
-    collected_date = datetime.now().strftime("%B %d, %Y").replace(" 0", " ")
-    if not markdown:
-        updated = (
-            archive_header(config) + collected_date + ARCHIVE_FOOTER + entries + "\n"
+    if webhook_url:
+        exported_count = export_discord_posts(
+            discord_posts, webhook_url, config
         )
-    else:
-        updated = re.sub(
-            r"^(Public quips from .+?, collected )[^.]+(\. Entries are listed newest first;.*)$",
-            lambda match: match.group(1) + collected_date + match.group(2),
-            markdown,
-            count=1,
-            flags=re.MULTILINE,
-        )
-        updated = insert_entries(updated, entries)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(updated, encoding="utf-8")
-    print(f"Saved {len(new_posts)} new quip(s) to {output_path}.")
-    if stop_id:
-        print(f"Stopped at previously saved quip {stop_id}.")
-    else:
-        print("Reached the end of the available Quips feed.")
+        if not exported_count:
+            print("No unexported quips found on or after the Discord start date.")
     return len(new_posts)
 
 
