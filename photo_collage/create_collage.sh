@@ -25,16 +25,35 @@ if [[ ! $output =~ \.[jJ][pP][eE]?[gG]$ ]]; then
 fi
 
 images=("$@")
+unique_images=()
 for image in "${images[@]}"; do
   if [[ ! -f $image ]]; then
     printf 'Error: input file not found: %s\n' "$image" >&2
     exit 2
   fi
-  if [[ $image == "$output" ]]; then
+  if [[ -e $output && $image -ef $output ]]; then
     printf 'Error: output file cannot also be an input file: %s\n' "$output" >&2
     exit 2
   fi
+
+  duplicate=0
+  for existing_image in "${unique_images[@]}"; do
+    if [[ $image -ef $existing_image ]]; then
+      duplicate=1
+      break
+    fi
+  done
+  if (( duplicate )); then
+    printf 'Skipping duplicate input: %s\n' "$image" >&2
+  else
+    unique_images+=("$image")
+  fi
 done
+images=("${unique_images[@]}")
+if (( ${#images[@]} < 2 )); then
+  printf 'Error: at least two distinct input photos are required\n' >&2
+  exit 2
+fi
 
 if command -v magick >/dev/null 2>&1; then
   imagemagick=(magick montage)

@@ -3,7 +3,8 @@
 Create a JPEG collage from two or more similarly sized photos. The script lays
 the photos out in a near-square grid, keeps their original dimensions, adds
 12-pixel white gutters, and writes JPEG output at quality 92. ImageMagick 6 or
-7 must be installed and available on `PATH`.
+7 must be installed and available on `PATH`. Repeated inputs that refer to the
+same file are included only once; at least two distinct photos are required.
 
 ```sh
 bash photo_collage/create_collage.sh collage.jpg photo1.jpg photo2.jpg photo3.jpg
