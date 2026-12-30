@@ -2,15 +2,36 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [--patreon] OUTPUT.jpg PHOTO1 PHOTO2 [PHOTO...]\n' "${0##*/}" >&2
+  printf 'Usage: %s [--patreon] [--timestamp TIME] OUTPUT.jpg PHOTO1 PHOTO2 [PHOTO...]\n' "${0##*/}" >&2
   exit 2
 }
 
 patreon_mode=0
-if [[ ${1-} == --patreon ]]; then
-  patreon_mode=1
-  shift
-fi
+video_timestamp=
+video_timestamp_set=0
+while (( $# > 0 )); do
+  case "$1" in
+    --patreon)
+      patreon_mode=1
+      shift
+      ;;
+    --timestamp)
+      if (( $# < 2 )) || [[ -z $2 ]]; then
+        usage
+      fi
+      video_timestamp=$2
+      video_timestamp_set=1
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 if (( $# < 3 )); then
   usage
@@ -55,6 +76,17 @@ if (( ${#images[@]} < 2 )); then
   exit 2
 fi
 
+has_video=0
+for image in "${images[@]}"; do
+  if [[ ${image##*.} == [mM][pP]4 ]]; then
+    has_video=1
+  fi
+done
+if (( video_timestamp_set && ! has_video )); then
+  printf 'Error: --timestamp requires an MP4 input\n' >&2
+  exit 2
+fi
+
 if command -v magick >/dev/null 2>&1; then
   imagemagick=(magick montage)
   identify_command=(magick identify)
@@ -68,13 +100,46 @@ else
   exit 127
 fi
 
+if (( has_video )) && ! command -v ffmpeg >/dev/null 2>&1; then
+  printf 'Error: FFmpeg is required to use MP4 inputs; install it and add it to PATH\n' >&2
+  exit 127
+fi
+
 temporary_directory=$(mktemp -d "${output}.tmp.XXXXXX")
 temporary_output=$temporary_directory/collage.jpg
+temporary_files=("$temporary_output")
 cleanup() {
-  rm -f -- "$temporary_output"
+  rm -f -- "${temporary_files[@]}"
   rmdir -- "$temporary_directory"
 }
 trap cleanup EXIT
+
+processed_images=()
+frame_index=0
+for image in "${images[@]}"; do
+  if [[ ${image##*.} == [mM][pP]4 ]]; then
+    frame_path=$temporary_directory/video-frame-$frame_index.jpg
+    temporary_files+=("$frame_path")
+    if (( video_timestamp_set )); then
+      if ! ffmpeg -hide_banner -loglevel error -nostdin \
+        -i "$image" -ss "$video_timestamp" -map 0:v:0 -frames:v 1 -q:v 2 "$frame_path" \
+        || [[ ! -s $frame_path ]]; then
+        printf 'Error: FFmpeg could not extract a frame at %s from %s\n' "$video_timestamp" "$image" >&2
+        exit 1
+      fi
+    elif ! ffmpeg -hide_banner -loglevel error -nostdin \
+      -i "$image" -map 0:v:0 -frames:v 1 -q:v 2 "$frame_path" \
+      || [[ ! -s $frame_path ]]; then
+      printf 'Error: FFmpeg could not extract the first frame from %s\n' "$image" >&2
+      exit 1
+    fi
+    processed_images+=("$frame_path")
+    ((frame_index += 1))
+  else
+    processed_images+=("$image")
+  fi
+done
+images=("${processed_images[@]}")
 
 if (( patreon_mode )); then
   if ! dimensions=$("${identify_command[@]}" -format '%w %h' "${images[0]}"); then

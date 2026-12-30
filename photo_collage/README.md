@@ -29,5 +29,14 @@ cropping, onto a 1920 x 1080 canvas. The canvas may have white padding when the
 selected grid does not exactly match 16:9. These are Patreon's recommended
 post-image dimensions: [How do I size images for Patreon posts?](https://support.patreon.com/hc/en-us/articles/360038982432-How-do-I-size-images-for-Patreon-posts).
 
-The output filename must end in `.jpg`, `.jpeg`, or a case variant. The script
-accepts any input formats supported by ImageMagick.
+MP4 videos can be mixed in with the photos. FFmpeg extracts the first video
+frame by default; provide `--timestamp` before the output filename to select a
+different frame. Timestamps use FFmpeg's time syntax, for example:
+
+```sh
+bash photo_collage/create_collage.sh --timestamp 00:00:05 collage.jpg photos/*.jpg clip.mp4
+```
+
+FFmpeg is required only when an MP4 is included. The output filename must end
+in `.jpg`, `.jpeg`, or a case variant. Other inputs may use any format
+supported by ImageMagick.
