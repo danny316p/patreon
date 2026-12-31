@@ -13,21 +13,27 @@ archive-specific images directory. Discord export runs when
 discord_public_webhook and discord_start_date are configured in the local
 patreon_config.json. Set discord_start_date to the inclusive YYYY-MM-DD date
 from which quips should be exported. Export runs on each scraper run.
+Flickr uploads require API/OAuth credentials and a photoset ID in the local
+config; new quips with featured images are uploaded publicly to that set.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
 import sys
+import xml.etree.ElementTree as ET
 from datetime import date, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlparse, urlsplit
+from urllib.parse import quote, urlencode, urlparse, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -35,7 +41,10 @@ API_PATH = "/api/quick_posts_feed/v1"
 PAGE_SIZE = 10
 CONFIG_PATH = Path(__file__).with_name("patreon_config.json")
 DISCORD_STATE_PATH = CONFIG_PATH.with_name("Patreon_Discord_Exported.json")
+FLICKR_STATE_PATH = CONFIG_PATH.with_name("Patreon_Flickr_Exported.json")
 DISCORD_MESSAGE_LIMIT = 2000
+FLICKR_UPLOAD_URL = "https://up.flickr.com/services/upload/"
+FLICKR_API_URL = "https://www.flickr.com/services/rest/"
 ARCHIVE_FOOTER = (
     ". Entries are listed newest first; Patreon displayed the newest entry "
     "as “Yesterday” when collected.\n\n"
@@ -104,6 +113,29 @@ def load_config() -> dict[str, str]:
     webhook_url = config.get("discord_public_webhook", "")
     if not isinstance(webhook_url, str):
         raise RuntimeError("discord_public_webhook must be a string.")
+    flickr_keys = (
+        "flickr_api_key",
+        "flickr_api_secret",
+        "flickr_oauth_token",
+        "flickr_oauth_token_secret",
+        "flickr_photoset_id",
+    )
+    invalid_flickr_values = [
+        key for key in flickr_keys if not isinstance(config.get(key, ""), str)
+    ]
+    if invalid_flickr_values:
+        raise RuntimeError(
+            "Flickr config values must be strings: "
+            + ", ".join(invalid_flickr_values)
+        )
+    flickr_values = [config.get(key, "").strip() for key in flickr_keys]
+    if any(flickr_values) and not all(flickr_values):
+        raise RuntimeError(
+            "Flickr export requires all of these config values: "
+            + ", ".join(flickr_keys)
+        )
+    if flickr_values[-1] and not flickr_values[-1].isdigit():
+        raise RuntimeError("flickr_photoset_id must contain only digits.")
     return config
 
 
@@ -334,6 +366,327 @@ def export_discord_posts(
     return len(pending_posts)
 
 
+def flickr_configured(config: dict[str, str]) -> bool:
+    return bool(config.get("flickr_api_key", "").strip())
+
+
+def flickr_destination_key(config: dict[str, str]) -> str:
+    destination = f"{config['flickr_api_key']}:{config['flickr_photoset_id']}"
+    return hashlib.sha256(destination.encode("utf-8")).hexdigest()
+
+
+def load_flickr_state(config: dict[str, str]) -> dict:
+    try:
+        state = json.loads(FLICKR_STATE_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        state = {}
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Flickr export state {FLICKR_STATE_PATH} is not valid JSON."
+        ) from exc
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not read Flickr export state {FLICKR_STATE_PATH}: {exc}"
+        ) from exc
+    if not isinstance(state, dict):
+        raise RuntimeError(
+            f"Flickr export state {FLICKR_STATE_PATH} must contain a JSON object."
+        )
+
+    key = flickr_destination_key(config)
+    destination_state = state.get(key, {"uploaded": {}, "exported": []})
+    if not isinstance(destination_state, dict):
+        raise RuntimeError("Flickr export state for the configured photoset is invalid.")
+    uploaded = destination_state.get("uploaded", {})
+    exported = destination_state.get("exported", [])
+    if (
+        not isinstance(uploaded, dict)
+        or any(not isinstance(post_id, str) or not isinstance(photo_id, str)
+               for post_id, photo_id in uploaded.items())
+        or not isinstance(exported, list)
+        or any(not isinstance(post_id, str) for post_id in exported)
+    ):
+        raise RuntimeError("Flickr export state for the configured photoset is invalid.")
+    return state
+
+
+def save_flickr_state(config: dict[str, str], state: dict) -> None:
+    temporary_path = FLICKR_STATE_PATH.with_name(
+        f"{FLICKR_STATE_PATH.name}.{os.getpid()}.tmp"
+    )
+    try:
+        temporary_path.write_text(
+            json.dumps(state, indent=2) + "\n", encoding="utf-8"
+        )
+        temporary_path.replace(FLICKR_STATE_PATH)
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not save Flickr export state {FLICKR_STATE_PATH}: {exc}"
+        ) from exc
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def flickr_state_for_destination(config: dict[str, str], state: dict) -> dict:
+    key = flickr_destination_key(config)
+    return state.setdefault(key, {"uploaded": {}, "exported": []})
+
+
+def flickr_oauth_parameters(config: dict[str, str]) -> dict[str, str]:
+    return {
+        "oauth_consumer_key": config["flickr_api_key"],
+        "oauth_nonce": secrets.token_hex(16),
+        "oauth_signature_method": "HMAC-SHA1",
+        "oauth_timestamp": str(int(datetime.now().timestamp())),
+        "oauth_token": config["flickr_oauth_token"],
+        "oauth_version": "1.0",
+    }
+
+
+def flickr_signature(
+    method: str, url: str, parameters: dict[str, str], config: dict[str, str]
+) -> str:
+    normalized = "&".join(
+        f"{quote(key, safe='~')}={quote(value, safe='~')}"
+        for key, value in sorted(
+            (str(key), str(value))
+            for key, value in parameters.items()
+            if key not in ("oauth_signature", "photo")
+        )
+    )
+    base_string = "&".join(
+        (
+            quote(method.upper(), safe="~"),
+            quote(url, safe="~"),
+            quote(normalized, safe="~"),
+        )
+    )
+    signing_key = (
+        f"{quote(config['flickr_api_secret'], safe='~')}&"
+        f"{quote(config['flickr_oauth_token_secret'], safe='~')}"
+    )
+    digest = hmac.new(
+        signing_key.encode("utf-8"),
+        base_string.encode("utf-8"),
+        hashlib.sha1,
+    ).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def flickr_signed_parameters(
+    url: str, parameters: dict[str, str], config: dict[str, str]
+) -> dict[str, str]:
+    signed = {**parameters, **flickr_oauth_parameters(config)}
+    signed["oauth_signature"] = flickr_signature("POST", url, signed, config)
+    return signed
+
+
+def flickr_http_error(exc: HTTPError, action: str) -> RuntimeError:
+    response_body = exc.read().decode("utf-8", errors="replace")
+    details = ""
+    try:
+        response_xml = ET.fromstring(response_body)
+        error_node = response_xml.find(".//err")
+        if error_node is not None:
+            code = error_node.get("code")
+            message = error_node.get("msg")
+            values = []
+            if code:
+                values.append(f"Flickr error code {code}")
+            if message:
+                values.append(message)
+            if values:
+                details = " " + ": ".join(values)
+    except ET.ParseError:
+        pass
+    return RuntimeError(
+        f"Flickr {action} failed with HTTP {exc.code}.{details}"
+    )
+
+
+def flickr_response_error(response_body: bytes, action: str) -> None:
+    try:
+        response = ET.fromstring(response_body)
+    except ET.ParseError as exc:
+        raise RuntimeError(f"Flickr {action} returned invalid XML.") from exc
+    if response.get("stat") != "fail":
+        return
+    error_node = response.find(".//err")
+    if error_node is None:
+        raise RuntimeError(f"Flickr {action} failed without an error description.")
+    code = error_node.get("code", "unknown")
+    message = error_node.get("msg", "No error message provided")
+    raise RuntimeError(f"Flickr {action} failed (code {code}): {message}")
+
+
+def flickr_upload_photo(
+    image_path: Path, post: dict, config: dict[str, str]
+) -> str:
+    attributes = post.get("attributes", {})
+    post_id = str(post.get("id", ""))
+    title = attributes.get("title") or f"Patreon Quip {post_id}"
+    post_url = attributes.get("url") or (
+        f"{config['platform_url'].rstrip('/')}/{config['creator_slug']}/posts/{post_id}"
+    )
+    description = f"{render_post_body(post)}\n\nPatreon: {post_url}"
+    parameters = {
+        "api_key": config["flickr_api_key"],
+        "title": title,
+        "description": description,
+        "tags": "Patreon Quip",
+        "is_public": "1",
+        "is_friend": "0",
+        "is_family": "0",
+    }
+    signed = flickr_signed_parameters(FLICKR_UPLOAD_URL, parameters, config)
+    boundary = f"----PatreonQuip{secrets.token_hex(16)}"
+    parts = []
+    for name, value in signed.items():
+        parts.extend(
+            (
+                f"--{boundary}\r\n".encode("ascii"),
+                (
+                    f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                ).encode("utf-8"),
+                value.encode("utf-8"),
+                b"\r\n",
+            )
+        )
+    content_type = mimetypes.guess_type(image_path.name)[0] or "application/octet-stream"
+    parts.extend(
+        (
+            f"--{boundary}\r\n".encode("ascii"),
+            (
+                f'Content-Disposition: form-data; name="photo"; '
+                f'filename="{image_path.name}"\r\n'
+            ).encode("utf-8"),
+            f"Content-Type: {content_type}\r\n\r\n".encode("ascii"),
+            image_path.read_bytes(),
+            b"\r\n",
+            f"--{boundary}--\r\n".encode("ascii"),
+        )
+    )
+    request = Request(
+        FLICKR_UPLOAD_URL,
+        data=b"".join(parts),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=60) as response:
+            response_body = response.read()
+    except HTTPError as exc:
+        raise flickr_http_error(exc, f"upload for Patreon post {post_id}") from exc
+    except (URLError, TimeoutError) as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        raise RuntimeError(
+            f"Flickr upload failed for Patreon post {post_id}: {reason}"
+        ) from exc
+
+    flickr_response_error(response_body, f"upload for Patreon post {post_id}")
+    try:
+        response = ET.fromstring(response_body)
+        photo_id = response.findtext(".//photoid")
+    except ET.ParseError as exc:
+        raise RuntimeError(
+            f"Flickr upload for Patreon post {post_id} returned invalid XML."
+        ) from exc
+    if not photo_id:
+        raise RuntimeError(
+            f"Flickr upload for Patreon post {post_id} returned no photo ID."
+        )
+    return photo_id
+
+
+def flickr_add_to_photoset(photo_id: str, post_id: str, config: dict[str, str]) -> None:
+    parameters = {
+        "api_key": config["flickr_api_key"],
+        "method": "flickr.photosets.addPhoto",
+        "photoset_id": config["flickr_photoset_id"],
+        "photo_id": photo_id,
+        "format": "json",
+        "nojsoncallback": "1",
+    }
+    signed = flickr_signed_parameters(FLICKR_API_URL, parameters, config)
+    request = Request(
+        FLICKR_API_URL,
+        data=urlencode(signed).encode("ascii"),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            response_body = response.read()
+    except HTTPError as exc:
+        raise flickr_http_error(
+            exc, f"adding Patreon post {post_id} to the photoset"
+        ) from exc
+    except (URLError, TimeoutError) as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        raise RuntimeError(
+            f"Could not add Patreon post {post_id} to the Flickr photoset: {reason}"
+        ) from exc
+    try:
+        data = json.loads(response_body)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Flickr photoset update for Patreon post {post_id} returned invalid JSON."
+        ) from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            f"Flickr photoset update for Patreon post {post_id} returned invalid JSON."
+        )
+    if data.get("stat") != "ok":
+        error = data.get("message", "No error message provided")
+        code = data.get("code", "unknown")
+        if str(code) == "3":
+            return
+        raise RuntimeError(
+            f"Could not add Patreon post {post_id} to the Flickr photoset "
+            f"(code {code}): {error}"
+        )
+
+
+def export_flickr_posts(
+    posts: list[dict], image_paths: dict[str, Path], config: dict[str, str]
+) -> int:
+    state = load_flickr_state(config)
+    destination = flickr_state_for_destination(config, state)
+    uploaded = destination["uploaded"]
+    exported_ids = set(destination["exported"])
+    sent_count = 0
+
+    for post in reversed(posts):
+        post_id = str(post.get("id", ""))
+        if not post_id or post_id in exported_ids:
+            continue
+        image_path = image_paths.get(post_id)
+        if not image_path:
+            print(f"Flickr export skipped Patreon post {post_id}: no featured image.")
+            continue
+        if not image_path.is_file():
+            raise RuntimeError(
+                f"Flickr export could not find the saved image for Patreon post {post_id}: "
+                f"{image_path}"
+            )
+        photo_id = uploaded.get(post_id)
+        if not photo_id:
+            photo_id = flickr_upload_photo(image_path, post, config)
+            uploaded[post_id] = photo_id
+            save_flickr_state(config, state)
+            print(f"Uploaded Patreon post {post_id} to Flickr as photo {photo_id}.")
+        flickr_add_to_photoset(photo_id, post_id, config)
+        exported_ids.add(post_id)
+        destination["exported"] = sorted(exported_ids)
+        save_flickr_state(config, state)
+        print(
+            f"Added Flickr photo {photo_id} for Patreon post {post_id} to the "
+            "configured photoset."
+        )
+        sent_count += 1
+    return sent_count
+
+
 def initial_feed_params(config: dict[str, str]) -> dict[str, str]:
     return {
         "filter[campaign_id]": config["campaign_id"],
@@ -521,7 +874,7 @@ def render_post_body(post: dict) -> str:
 
 def save_featured_image(
     post: dict, output_path: Path, config: dict[str, str]
-) -> str | None:
+) -> Path | None:
     image = post.get("attributes", {}).get("image")
     if not isinstance(image, dict):
         return None
@@ -562,11 +915,14 @@ def save_featured_image(
     image_directory.mkdir(parents=True, exist_ok=True)
     image_path = image_directory / f"{post_id}{extension}"
     image_path.write_bytes(image_data)
-    return Path(os.path.relpath(image_path, start=output_path.parent)).as_posix()
+    return image_path
 
 
 def format_post(
-    post: dict, config: dict[str, str], output_path: Path
+    post: dict,
+    config: dict[str, str],
+    output_path: Path,
+    featured_images: dict[str, Path] | None = None,
 ) -> str:
     attributes = post.get("attributes", {})
     published_at = attributes.get("published_at")
@@ -587,7 +943,14 @@ def format_post(
         f"{config['platform_url'].rstrip('/')}/{config['creator_slug']}/posts/{post_id}"
     )
     body = render_post_body(post)
-    featured_image_path = save_featured_image(post, output_path, config)
+    saved_image = save_featured_image(post, output_path, config)
+    if saved_image and featured_images is not None and post_id:
+        featured_images[post_id] = saved_image
+    featured_image_path = (
+        Path(os.path.relpath(saved_image, start=output_path.parent)).as_posix()
+        if saved_image
+        else None
+    )
     image_markdown = (
         f"\n\n![Featured image]({featured_image_path})" if featured_image_path else ""
     )
@@ -650,6 +1013,7 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
     discord = discord_webhook(config)
     webhook_url = discord[0] if discord else None
     discord_start_date = discord[1] if discord else None
+    flickr_enabled = flickr_configured(config)
     if discord:
         print(
             "Discord export enabled; inclusive start date: "
@@ -660,6 +1024,17 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
             "Discord export disabled: discord_public_webhook is empty in "
             f"{CONFIG_PATH}."
         )
+    if flickr_enabled:
+        print(
+            "Flickr export enabled; new quips will be uploaded publicly to "
+            f"photoset {config['flickr_photoset_id']}."
+        )
+    else:
+        print(
+            "Flickr export disabled: Flickr API/OAuth credentials and photoset "
+            "ID are not configured."
+        )
+    flickr_image_paths = {}
     discord_posts = []
     discord_seen_ids = set()
     if output_path.exists() and not output_path.is_file():
@@ -754,10 +1129,23 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
             print(f"Created empty quip archive at {output_path}; no quips were found.")
         else:
             print("No new quips found; the newest feed entry is already in the archive.")
+            if flickr_enabled:
+                print(
+                    "Flickr export skipped: no new quips were found to upload."
+                )
     else:
         entries = "\n\n".join(
-            format_post(post, config, output_path) for post in new_posts
+            format_post(post, config, output_path, flickr_image_paths)
+            for post in new_posts
         )
+        if flickr_enabled:
+            flickr_count = export_flickr_posts(
+                new_posts, flickr_image_paths, config
+            )
+            print(
+                f"Flickr export completed: added {flickr_count} photo(s) to "
+                f"photoset {config['flickr_photoset_id']}."
+            )
         collected_date = datetime.now().strftime("%B %d, %Y").replace(" 0", " ")
         if not markdown:
             updated = (
