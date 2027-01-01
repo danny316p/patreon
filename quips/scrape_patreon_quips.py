@@ -14,7 +14,8 @@ discord_public_webhook and discord_start_date are configured in the local
 patreon_config.json. Set discord_start_date to the inclusive YYYY-MM-DD date
 from which quips should be exported. Export runs on each scraper run.
 Flickr uploads require API/OAuth credentials and a photoset ID in the local
-config; new quips with featured images are uploaded publicly to that set.
+config; new quips with featured images are uploaded publicly to that set before
+Discord sends one message with both Patreon and Flickr links.
 """
 
 from __future__ import annotations
@@ -293,7 +294,10 @@ def discord_http_error(exc: HTTPError, post_id: str) -> RuntimeError:
 
 
 def send_discord_post(
-    post: dict, webhook_url: str, config: dict[str, str]
+    post: dict,
+    webhook_url: str,
+    config: dict[str, str],
+    flickr_url: str | None = None,
 ) -> None:
     attributes = post.get("attributes", {})
     post_id = str(post.get("id", ""))
@@ -307,7 +311,12 @@ def send_discord_post(
         else "Date unavailable"
     )
     body = render_post_body(post)
-    content = f"**{date_label}**\n{body}\n\n{post_url}"
+    post_links = (
+        f"Patreon: {post_url}\nFlickr: {flickr_url}"
+        if flickr_url
+        else post_url
+    )
+    content = f"**{date_label}**\n{body}\n\n{post_links}"
     if len(content) > DISCORD_MESSAGE_LIMIT:
         raise RuntimeError(
             f"Patreon post {post_id} exceeds Discord's "
@@ -342,7 +351,10 @@ def send_discord_post(
 
 
 def export_discord_posts(
-    posts: list[dict], webhook_url: str, config: dict[str, str]
+    posts: list[dict],
+    webhook_url: str,
+    config: dict[str, str],
+    flickr_urls: dict[str, str] | None = None,
 ) -> int:
     exported_ids = discord_exported_ids(webhook_url)
     pending_posts = []
@@ -350,6 +362,12 @@ def export_discord_posts(
     for post in reversed(posts):
         post_id = str(post.get("id", ""))
         if post_id and post_id not in exported_ids and post_id not in pending_ids:
+            if flickr_configured(config) and not (flickr_urls or {}).get(post_id):
+                print(
+                    f"Discord export skipped Patreon post {post_id}: "
+                    "Flickr upload is not complete."
+                )
+                continue
             pending_posts.append(post)
             pending_ids.add(post_id)
 
@@ -359,7 +377,10 @@ def export_discord_posts(
         f"{len(pending_posts)} to send."
     )
     for post in pending_posts:
-        send_discord_post(post, webhook_url, config)
+        post_id = str(post["id"])
+        send_discord_post(
+            post, webhook_url, config, (flickr_urls or {}).get(post_id)
+        )
         exported_ids.add(str(post["id"]))
         save_discord_exported_ids(webhook_url, exported_ids)
         print(f"Exported Patreon post {post['id']} to Discord.")
@@ -685,6 +706,26 @@ def export_flickr_posts(
         )
         sent_count += 1
     return sent_count
+
+
+def flickr_photo_url(photo_id: str) -> str:
+    return f"https://www.flickr.com/photo.gne?id={quote(photo_id, safe='')}"
+
+
+def flickr_exported_links(
+    posts: list[dict], config: dict[str, str]
+) -> dict[str, str]:
+    state = load_flickr_state(config)
+    destination = flickr_state_for_destination(config, state)
+    uploaded = destination["uploaded"]
+    exported_ids = set(destination["exported"])
+    return {
+        post_id: flickr_photo_url(uploaded[post_id])
+        for post in posts
+        if (post_id := str(post.get("id", "")))
+        and post_id in exported_ids
+        and post_id in uploaded
+    }
 
 
 def initial_feed_params(config: dict[str, str]) -> dict[str, str]:
@@ -1182,8 +1223,16 @@ def scrape(output_path: Path, config: dict[str, str]) -> int:
                 f"Discord export skipped {discord_undated_count} feed post(s) "
                 "with no publication date."
             )
+        flickr_links = None
+        if flickr_enabled:
+            flickr_links = flickr_exported_links(discord_posts, config)
+            ready_count = len(flickr_links)
+            print(
+                f"Discord/Flickr coordination: {ready_count} quip(s) have a "
+                "completed Flickr upload; the rest will not be sent to Discord."
+            )
         exported_count = export_discord_posts(
-            discord_posts, webhook_url, config
+            discord_posts, webhook_url, config, flickr_links
         )
         if exported_count:
             print(f"Discord export completed: sent {exported_count} quip(s).")
