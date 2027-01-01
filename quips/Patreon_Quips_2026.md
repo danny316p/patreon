@@ -1,6 +1,59 @@
 # Patreon Quips
 
-Public quips from [Dan Pikora's Patreon Quips page](https://www.patreon.com/cw/DanPikora/quips), collected November 22, 2026. Entries are listed newest first; Patreon displayed the newest entry as “Yesterday” when collected.
+Public quips from [Dan Pikora's Patreon Quips page](https://www.patreon.com/cw/DanPikora/quips), collected December 30, 2026. Entries are listed newest first; Patreon displayed the newest entry as “Yesterday” when collected.
+
+## December 31, 2026
+
+[Patreon quip](https://www.patreon.com/DanPikora/posts/179899180)
+
+![Featured image](Patreon_Quips_2026_images/179899180.jpg)
+
+I spoke too soon with my previous quip! I've now spotted that there are at least *5* different versions of the Mini Chef robots in Billund!  
+Here are Flickr guest pass links to each of the photos featured in this Quip's collage:  
+Mini Chef sign in LEGO House's LEGO Square: https://www.flickr.com/gp/dp3/n5XN96S3x3
+
+Miniature Mini Chef at Baggage Claim Tree of Creativity: https://www.flickr.com/gp/dp3/AU20Ae51gp   
+Actual size robots at Mini Chef: https://www.flickr.com/gp/dp3/o8C544S9bF  
+A model by Alessandro Rizzello (OrangeALEX99) that was previously part of a Green Zone showcase (see Alex's photo: https://www.flickr.com/photos/159150573@N04/50480413603/ ) but is now in the Mini Chef restaurant: https://www.flickr.com/gp/dp3/33J2Up7137  
+Miniature at Mini Chef (seemingly built by LEGO House staff): https://www.flickr.com/gp/dp3/36FYdwyG11  
+"Employee of the Month" Mosaics at Mini Chef: https://www.flickr.com/gp/dp3/TT65485344
+
+## December 30, 2026
+
+[Patreon quip](https://www.patreon.com/DanPikora/posts/179591553)
+
+![Featured image](Patreon_Quips_2026_images/179591553.jpg)
+
+I've spotted three distinct versions of the Mini Chef robots in my photos so far:
+
+Miniature at Baggage Claim Tree of Creativity: https://www.flickr.com/gp/dp3/AU20Ae51gp
+
+Miniature at Mini Chef: https://www.flickr.com/gp/dp3/36FYdwyG11
+
+Actual size at Mini Chef: https://www.flickr.com/gp/dp3/o8C544S9bF (and in video: https://www.flickr.com/gp/dp3/Hv6Ld2EC1z - which is also embedded in this quip)
+
+## December 21, 2026
+
+[Patreon quip](https://www.patreon.com/DanPikora/posts/178604320)
+
+![Featured image](Patreon_Quips_2026_images/178604320.png)
+
+While I don't have a firm grasp on how large this project actually is, I'm looking to open up some "preview" windows to a "focus group" of sorts. The idea would be to distribute some of the sorting work and collect ideas on how we might want to find things in the future. Anyone offering to help with this will get early access to a substantial amount of non-public photos (starting with the 2026 Billund trip, but likely with other things to come up in the future - uploaded but private/unsorted photos include items from multiple BrickFair events and multiple LEGOLAND trips).
+
+Early business will include:
+
+ - should there be a top-level album for ALL Experience Zones at the LEGO House, or only one album for each Experience Zone? We'll probably also make individual albums for each attraction in each Experience Zone...
+
+ - I've started a "Views FROM LEGO House 2026" album - I should probably start albums for each individual building seen from there *now*, to add to later as I get to interior photos of each of those places
+
+## December 6, 2026
+
+[Patreon quip](https://www.patreon.com/DanPikora/posts/places-to-see-in-177449067)
+
+![Featured image](Patreon_Quips_2026_images/177449067.jpg)
+
+Video of my "Places to See in Billund" presentation from Virtual BrickCon 2026 is now online! You can see it on YouTube on BrickCon's channel:  
+https://youtu.be/_Qrr2EnXru8?si=pEcX2SgF2Q_qc2SA
 
 ## November 20, 2026
 
